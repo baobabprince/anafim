@@ -17,6 +17,33 @@ export const CHART_PAPERS = Object.freeze({
   A2: Object.freeze({ width: 594, height: 420 }),
 });
 
+/**
+ * Export filename for a chart, e.g. "תרשים צאצאים שלמה כהן.svg".
+ * Sanitizes characters illegal in filenames, collapses whitespace and
+ * caps the length so the name stays usable on Windows/macOS.
+ */
+export function chartExportFilename({ personName, mode = 'ancestors', radius = 2, lang = 'he', extension = 'svg' } = {}) {
+  const en = lang === 'en';
+  const cleanName = String(personName || '')
+    .replace(/[\u200e\u200f]/g, '')
+    .replace(/[\\/:*?"<>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const name = cleanName || (en ? 'Family chart' : 'תרשים משפחתי');
+  let base;
+  if (mode === 'descendants') {
+    base = en ? `Descendants chart ${name}` : `תרשים צאצאים ${name}`;
+  } else if (mode === 'radius') {
+    const r = Number.isInteger(radius) && radius >= 1 && radius <= 6 ? radius : 2;
+    base = en ? `Radius ${r} chart ${name}` : `תרשים רדיוס ${r} ${name}`;
+  } else {
+    base = en ? `Ancestors chart ${name}` : `תרשים אבות ואימהות ${name}`;
+  }
+  base = base.replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100).trim();
+  const ext = String(extension || 'svg').replace(/^\./, '').replace(/[^a-z0-9]/gi, '') || 'svg';
+  return `${base}.${ext}`;
+}
+
 /** Resolve physical page dimensions (mm) and orientation ('landscape' | 'portrait'). */
 export function resolveChartPage(svg, paper = 'A4', orientation = 'landscape') {
   const base = CHART_PAPERS[paper] || CHART_PAPERS.A4;
@@ -180,9 +207,103 @@ export function documentedUnionEnd(family) {
   return results;
 }
 
-/** Select people and documented family edges before layout. IDs, not names, are identities. */
-export function buildPedigreeGraph(data, focusId, { generations = 3, parentFamily, includeBranches = false, branchGenerations = 1, mode = 'ancestors' } = {}) {
+/**
+ * Radius distances from a focus person.
+ * Neighbours (each counts as one step):
+ *  - parents and children (via any documented family)
+ *  - spouses / partners (other partners in a shared family)
+ *  - siblings — people sharing at least one parent (full or half siblings).
+ *    Siblings are therefore distance 1 from the focus, not 2 via a parent.
+ * Returns a Map<id, distance> with focus = 0. BFS handles cycles.
+ */
+export function computeRadiusDistances(data, focusId) {
   if (!data?.people?.[focusId]) throw new Error('Focus person not found');
+  const parentsOf = new Map();
+  const childrenOf = new Map();
+  const spousesOf = new Map();
+  const ensure = (map, id) => {
+    if (!map.has(id)) map.set(id, new Set());
+    return map.get(id);
+  };
+  for (const id of Object.keys(data.people)) {
+    ensure(parentsOf, id); ensure(childrenOf, id); ensure(spousesOf, id);
+  }
+  for (const family of Object.values(data.families || {})) {
+    const partners = [...new Set(family.partners || [])].filter(id => data.people[id]);
+    const children = [...new Set(family.children || [])].filter(id => data.people[id] && !partners.includes(id));
+    for (const p of partners) {
+      for (const other of partners) if (other !== p) ensure(spousesOf, p).add(other);
+      for (const c of children) {
+        ensure(childrenOf, p).add(c);
+        ensure(parentsOf, c).add(p);
+      }
+    }
+  }
+  // Siblings share at least one parent: union of a person's parents' children.
+  const siblingsOf = new Map();
+  for (const id of Object.keys(data.people)) {
+    const sibs = new Set();
+    for (const parent of parentsOf.get(id) || []) {
+      for (const child of childrenOf.get(parent) || []) if (child !== id) sibs.add(child);
+    }
+    siblingsOf.set(id, sibs);
+  }
+  const neighbors = id => {
+    const out = new Set();
+    for (const s of parentsOf.get(id) || []) out.add(s);
+    for (const s of childrenOf.get(id) || []) out.add(s);
+    for (const s of spousesOf.get(id) || []) out.add(s);
+    for (const s of siblingsOf.get(id) || []) out.add(s);
+    out.delete(id);
+    return out;
+  };
+  const distances = new Map([[focusId, 0]]);
+  const queue = [focusId];
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i];
+    const d = distances.get(id);
+    for (const next of neighbors(id)) {
+      if (!distances.has(next)) {
+        distances.set(next, d + 1);
+        queue.push(next);
+      }
+    }
+  }
+  return distances;
+}
+
+/** Build a radius model: everyone within `radius` steps, plus connecting families. */
+export function buildRadiusGraph(data, focusId, { radius = 2 } = {}) {
+  if (!data?.people?.[focusId]) throw new Error('Focus person not found');
+  radius = Number.isInteger(radius) && radius >= 1 && radius <= 6 ? radius : 2;
+  const distances = computeRadiusDistances(data, focusId);
+  const people = new Map();
+  for (const [id, d] of distances) if (d <= radius && data.people[id]) people.set(id, data.people[id]);
+  const families = new Map();
+  for (const [fid, family] of Object.entries(data.families || {})) {
+    const partners = [...new Set(family.partners || [])].filter(id => people.has(id));
+    const children = [...new Set(family.children || [])].filter(id => people.has(id) && !partners.includes(id));
+    // A family dot only makes sense when it links at least two visible people.
+    if (partners.length + children.length >= 2) {
+      families.set(fid, { id: fid, partners: new Set(partners), children: new Set(children) });
+    }
+  }
+  return {
+    people,
+    families,
+    generations: radius + 1,
+    mode: 'radius',
+    radius,
+    distances,
+    branchDescendants: new Set(),
+    corePeople: new Set(people.keys()),
+  };
+}
+
+/** Select people and documented family edges before layout. IDs, not names, are identities. */
+export function buildPedigreeGraph(data, focusId, { generations = 3, parentFamily, includeBranches = false, branchGenerations = 1, mode = 'ancestors', radius = 2 } = {}) {
+  if (!data?.people?.[focusId]) throw new Error('Focus person not found');
+  if (mode === 'radius') return buildRadiusGraph(data, focusId, { radius });
   mode = mode === 'descendants' ? 'descendants' : 'ancestors';
   const minGenerations = mode === 'descendants' ? 2 : 3;
   generations = Number.isInteger(generations) && generations >= minGenerations && generations <= 6 ? generations : 3;
@@ -322,6 +443,7 @@ export function createPedigreeSvg(
     fonts = {},
     lang = 'he',
     mode = 'ancestors',
+    radius = 2,
     siblingLayout = 'ring',
     ancestorOrientation = 'vertical',
     showMarriageYears = false,
@@ -330,7 +452,7 @@ export function createPedigreeSvg(
     photos = {},
   } = {}
 ) {
-  const model = buildPedigreeGraph(data, focusId, { generations, parentFamily, includeBranches, branchGenerations, mode });
+  const model = buildPedigreeGraph(data, focusId, { generations, parentFamily, includeBranches, branchGenerations, mode, radius });
   const en = lang === 'en';
   const page = CHART_PAPERS[paper] || CHART_PAPERS.A4;
   const pick = (he, english) => en ? english : he;
@@ -397,7 +519,9 @@ export function createPedigreeSvg(
       const type = model.people.get(id)?.parentFamilies?.find(p => p.id === fid)?.type?.toLowerCase();
       const eligibleGeneration = model.mode === 'ancestors'
         ? model.branchDescendants.has(id) && !model.corePeople.has(id)
-        : model.descendantDepth.has(id);
+        : model.mode === 'radius'
+          ? true
+          : model.descendantDepth?.has(id);
       return eligibleGeneration && childCounts.get(id) === 1 && !partnerIds.has(id) && (!type || type === 'birth');
     });
     if (children.length < 3) continue;
@@ -519,15 +643,24 @@ export function createPedigreeSvg(
   const genGuideTopH = genGuides && isHoriz ? 28 : 0;
 
   const width = Math.max(800, graph.graph().width + 40 + genGuideSideW);
-  const title = pick(`אילן משפחתי של ${data.people[focusId].name}`, `Family chart of ${data.people[focusId].name}`);
-  const rawSubtitle = model.mode === 'descendants'
+  const isRadius = model.mode === 'radius';
+  const title = isRadius
+    ? pick(`תרשים רדיוס של ${data.people[focusId].name}`, `Radius chart of ${data.people[focusId].name}`)
+    : pick(`אילן משפחתי של ${data.people[focusId].name}`, `Family chart of ${data.people[focusId].name}`);
+  const rawSubtitle = isRadius
+    ? pick(`רדיוס ${model.radius} מהאדם הנבחר · אבות וצאצאים · ענפים`, `Radius ${model.radius} from selected person · ancestors and descendants · Anafim`)
+    : model.mode === 'descendants'
     ? pick(`${model.generations} דורות של צאצאים (כולל האדם הנבחר) · ענפים`, `${model.generations} generations of descendants (including selected person) · Anafim`)
     : pick(`${model.generations} דורות אחורה · ענפים`, `${model.generations} generations of ancestors · Anafim`);
   const subtitle = en ? rawSubtitle : `\u200f${rawSubtitle}`;
   const clusterLegend = gridMode
     ? pick(' · מסגרת מקווקוות: ילדי אותה משפחה', ' · dashed box: children of one family')
     : pick(' · מעגל מקווקו: ילדי אותה משפחה', ' · dashed ring: children of one family');
+  const radiusLegend = isRadius
+    ? pick(' · תג קרבה: 0 = האדם הנבחר · 1 = הורים, ילדים, בני זוג ואחים', ' · distance badge: 0 = selected person · 1 = parents, children, spouses and siblings')
+    : '';
   const legend = pick('נקודה: משפחה · חץ: ילד/ה · חציית קווים אינה קשר', 'Dot: family · arrow: child · crossings: no link')
+    + radiusLegend
     + (clusters.size ? clusterLegend : '');
   const titleLines = wrapChartText(title, width - 70, 20);
   const sexLegend = pick('מין מתועד: פינות חדות — זכר · עגולות — נקבה · מסגרת מקווקוות — אחר/לא צוין', 'Recorded sex: square corners — male · rounded — female · dashed box — other/unspecified');
@@ -587,7 +720,13 @@ export function createPedigreeSvg(
       avatarClips.push(`<clipPath id="${clipId}"><circle cx="${avatarX.toFixed(1)}" cy="${y.toFixed(1)}" r="15"/></clipPath>`);
       avatarMarkup = `<image href="${photos[id]}" x="${(avatarX - 15).toFixed(1)}" y="${(y - 15).toFixed(1)}" width="30" height="30" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clipId})"/><circle class="avatar-ring" cx="${avatarX.toFixed(1)}" cy="${y.toFixed(1)}" r="15"/>`;
     }
-    return `<g class="person" data-person-id="${escapeXml(clean(id))}"${compact ? ' data-compact="true"' : ''}${spouse ? ' data-spouse="true"' : ''}><rect class="box${id === focusId ? ' focus' : ''}${compact ? ' compact-box' : ''}${spouse ? ' spouse-box' : ''}" x="${x-bw/2}" y="${y-bh/2}" width="${bw}" height="${bh}" rx="${radius}" data-sex="${sexStyle}"/><title>${escapeXml(clean(`${fullName} — ${sexLabel}`))}</title>${avatarMarkup}${text}</g>`;
+    const dist = isRadius ? (model.distances?.get(id) ?? 0) : null;
+    const distTitle = isRadius ? ` — ${pick('קרבה', 'distance')} ${dist}` : '';
+    const badgeFills = ['#3d4f2f', '#5c6b4a', '#7a8a6a', '#8f9d80', '#a3b096', '#b3c1ac', '#c2cdb8'];
+    const badgeMarkup = isRadius
+      ? `<g class="distance-badge" data-distance="${dist}"><circle cx="${(x + bw / 2 - 13).toFixed(1)}" cy="${(y - bh / 2 + 13).toFixed(1)}" r="10" fill="${badgeFills[Math.min(dist, badgeFills.length - 1)]}" stroke="#fffef9" stroke-width="1.5"/><text class="distance-label" x="${(x + bw / 2 - 13).toFixed(1)}" y="${(y - bh / 2 + 16.5).toFixed(1)}" direction="ltr">${dist}</text></g>`
+      : '';
+    return `<g class="person" data-person-id="${escapeXml(clean(id))}"${compact ? ' data-compact="true"' : ''}${spouse ? ' data-spouse="true"' : ''}${isRadius ? ` data-distance="${dist}"` : ''}><rect class="box${id === focusId ? ' focus' : ''}${compact ? ' compact-box' : ''}${spouse ? ' spouse-box' : ''}" x="${x-bw/2}" y="${y-bh/2}" width="${bw}" height="${bh}" rx="${radius}" data-sex="${sexStyle}"/><title>${escapeXml(clean(`${fullName} — ${sexLabel}${distTitle}`))}</title>${avatarMarkup}${text}${badgeMarkup}</g>`;
   };
 
   const boxes = [...model.people].filter(([id]) => !clusteredPeople.has(id)).map(([id]) => {
@@ -649,5 +788,5 @@ export function createPedigreeSvg(
   const embedded = validFont(fonts.regular) && validFont(fonts.bold);
   const fontCss = embedded ? `@font-face{font-family:AnafimChart;src:url('${fonts.regular}') format('truetype');font-weight:400}@font-face{font-family:AnafimChart;src:url('${fonts.bold}') format('truetype');font-weight:600}` : '';
   const fontMetadata = embedded && fonts.license ? `<metadata>${escapeXml(clean(fonts.license))}</metadata>` : '';
-  return `<svg xmlns="http://www.w3.org/2000/svg" data-layout="${layoutKind}" class="pedigree-svg" width="${page.width}mm" height="${page.height}mm" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeXml(clean(title))}"><defs><marker id="child-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#7a8a6a"/></marker>${avatarClips.join('')}</defs><style>${fontCss}.pedigree-svg .box{fill:#faf8f4;stroke:#5c6b4a;stroke-width:1.5}.pedigree-svg .box[data-sex="M"]{fill:#edf3f8}.pedigree-svg .box[data-sex="F"]{fill:#f8eef4}.pedigree-svg .box[data-sex="other"]{stroke-dasharray:4 2}.pedigree-svg .box.focus{fill:#e8f0e0;stroke:#3d4f2f;stroke-width:2.2}.pedigree-svg .box.spouse-box{stroke-opacity:0.88}.pedigree-svg .avatar-ring{fill:none;stroke:#7a8a6a;stroke-width:1}.pedigree-svg .name,.pedigree-svg .years,.pedigree-svg .place,.pedigree-svg .title,.pedigree-svg .subtitle,.pedigree-svg .type,.pedigree-svg .union-status,.pedigree-svg .marriage-year,.pedigree-svg .gen-label{font-family:AnafimChart,Arial,sans-serif;text-anchor:middle;fill:#1a1a1a}.pedigree-svg .name{font-size:13px;font-weight:600;unicode-bidi:embed}.pedigree-svg .years{font-size:11px;fill:#555;direction:ltr}.pedigree-svg .place{font-size:10px;fill:#555;unicode-bidi:embed}.pedigree-svg .type{font-size:10px;fill:#6e7a5c;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .union-status{font-size:11px;font-weight:600;fill:#37462e;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .marriage-year{font-size:10px;font-weight:500;fill:#5c6b4a;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .gen-pill{fill:#f1f4ed;stroke:#ccd5c4;stroke-width:1}.pedigree-svg .gen-label{font-size:10px;font-weight:600;fill:#4d5c45}.pedigree-svg .title{font-size:20px;font-weight:600;unicode-bidi:embed}.pedigree-svg .subtitle{font-size:12px;fill:#666;unicode-bidi:embed}.pedigree-svg .line{stroke:#7a8a6a;stroke-width:1.5;fill:none}.pedigree-svg .nonbirth{stroke-dasharray:5 3}.pedigree-svg .union-ended{stroke-dasharray:8 3 2 3}.pedigree-svg .ring-outline{fill:#f5f8f0;stroke:#b3c1ac;stroke-width:1;stroke-dasharray:5 4}.pedigree-svg .family-node{fill:#7a8a6a;stroke:#fffef9;stroke-width:1.5}</style>${fontMetadata}<rect width="100%" height="100%" fill="#fffef9"/>${titleLines.map((line, i) => label(width/2, 30 + i*24, line, 'title')).join('')}${label(width/2, 50 + (titleLines.length-1)*24, subtitle, 'subtitle')}${generationGuidesMarkup}${edges}${rings}${boxes}${familyNodes}${legendLines.map((line, i) => label(width/2, height-10-(legendLines.length-1-i)*15, line, 'subtitle')).join('')}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" data-layout="${layoutKind}" class="pedigree-svg" width="${page.width}mm" height="${page.height}mm" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeXml(clean(title))}"><defs><marker id="child-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#7a8a6a"/></marker>${avatarClips.join('')}</defs><style>${fontCss}.pedigree-svg .box{fill:#faf8f4;stroke:#5c6b4a;stroke-width:1.5}.pedigree-svg .box[data-sex="M"]{fill:#edf3f8}.pedigree-svg .box[data-sex="F"]{fill:#f8eef4}.pedigree-svg .box[data-sex="other"]{stroke-dasharray:4 2}.pedigree-svg .box.focus{fill:#e8f0e0;stroke:#3d4f2f;stroke-width:2.2}.pedigree-svg .box.spouse-box{stroke-opacity:0.88}.pedigree-svg .avatar-ring{fill:none;stroke:#7a8a6a;stroke-width:1}.pedigree-svg .name,.pedigree-svg .years,.pedigree-svg .place,.pedigree-svg .title,.pedigree-svg .subtitle,.pedigree-svg .type,.pedigree-svg .union-status,.pedigree-svg .marriage-year,.pedigree-svg .gen-label{font-family:AnafimChart,Arial,sans-serif;text-anchor:middle;fill:#1a1a1a}.pedigree-svg .name{font-size:13px;font-weight:600;unicode-bidi:embed}.pedigree-svg .years{font-size:11px;fill:#555;direction:ltr}.pedigree-svg .place{font-size:10px;fill:#555;unicode-bidi:embed}.pedigree-svg .type{font-size:10px;fill:#6e7a5c;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .union-status{font-size:11px;font-weight:600;fill:#37462e;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .marriage-year{font-size:10px;font-weight:500;fill:#5c6b4a;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .gen-pill{fill:#f1f4ed;stroke:#ccd5c4;stroke-width:1}.pedigree-svg .gen-label{font-size:10px;font-weight:600;fill:#4d5c45}.pedigree-svg .distance-label{font-family:AnafimChart,Arial,sans-serif;font-size:11px;font-weight:700;fill:#fff;text-anchor:middle}.pedigree-svg .title{font-size:20px;font-weight:600;unicode-bidi:embed}.pedigree-svg .subtitle{font-size:12px;fill:#666;unicode-bidi:embed}.pedigree-svg .line{stroke:#7a8a6a;stroke-width:1.5;fill:none}.pedigree-svg .nonbirth{stroke-dasharray:5 3}.pedigree-svg .union-ended{stroke-dasharray:8 3 2 3}.pedigree-svg .ring-outline{fill:#f5f8f0;stroke:#b3c1ac;stroke-width:1;stroke-dasharray:5 4}.pedigree-svg .family-node{fill:#7a8a6a;stroke:#fffef9;stroke-width:1.5}</style>${fontMetadata}<rect width="100%" height="100%" fill="#fffef9"/>${titleLines.map((line, i) => label(width/2, 30 + i*24, line, 'title')).join('')}${label(width/2, 50 + (titleLines.length-1)*24, subtitle, 'subtitle')}${generationGuidesMarkup}${edges}${rings}${boxes}${familyNodes}${legendLines.map((line, i) => label(width/2, height-10-(legendLines.length-1-i)*15, line, 'subtitle')).join('')}</svg>`;
 }

@@ -37,7 +37,7 @@ test('preview, switch generations, download and print the selected family chart'
   const downloadPromise = page.waitForEvent('download');
   await dialog.getByRole('button', {name: 'הורדת SVG'}).click();
   const download = await downloadPromise;
-  expect(download.suggestedFilename()).toBe('anafim-pedigree.svg');
+  expect(download.suggestedFilename()).toBe('תרשים אבות ואימהות תמר לוין.svg');
   const svg = await fs.readFile(await download.path(), 'utf8');
   expect(svg).toContain('שלמה לוין');
   expect(svg).toContain('width="420mm"');
@@ -62,7 +62,9 @@ test('preview, switch generations, download and print the selected family chart'
   expect(new Set(descendantIds).size).toBe(descendantIds.length);
   const descendantDownloadPromise = page.waitForEvent('download');
   await dialog.getByRole('button', {name: 'הורדת SVG'}).click();
-  const descendantSvg = await fs.readFile(await (await descendantDownloadPromise).path(), 'utf8');
+  const descendantDownload = await descendantDownloadPromise;
+  expect(descendantDownload.suggestedFilename()).toBe('תרשים צאצאים תמר לוין.svg');
+  const descendantSvg = await fs.readFile(await descendantDownload.path(), 'utf8');
   expect(descendantSvg).toContain('תמר לוין');
   expect(descendantSvg).toContain('נועה כהן');
   expect(descendantSvg).not.toContain('שלמה לוין');

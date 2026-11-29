@@ -4,6 +4,7 @@ import { Download, ImageDown, Printer, RotateCcw, X, ZoomIn, ZoomOut } from 'luc
 import {
   CHART_PAPERS,
   buildPedigreeGraph,
+  chartExportFilename,
   chartPrintNameSize,
   connectedLineage,
   createPedigreeSvg,
@@ -26,6 +27,7 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
   const [mode, setMode] = useState('ancestors');
   const [generations, setGenerations] = useState(3);
   const [descendantGenerations, setDescendantGenerations] = useState(3);
+  const [radius, setRadius] = useState(2);
   const [ancestorOrientation, setAncestorOrientation] = useState('vertical');
   const [includeBranches, setIncludeBranches] = useState(false);
   const [branchGenerations, setBranchGenerations] = useState(1);
@@ -50,13 +52,13 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
 
   const chartGenerations = mode === 'descendants' ? descendantGenerations : generations;
   const model = useMemo(
-    () => buildPedigreeGraph(data, person.id, { generations: chartGenerations, mode, parentFamily, includeBranches, branchGenerations }),
-    [data, person.id, chartGenerations, mode, parentFamily, includeBranches, branchGenerations]
+    () => buildPedigreeGraph(data, person.id, { generations: chartGenerations, mode, parentFamily, includeBranches, branchGenerations, radius }),
+    [data, person.id, chartGenerations, mode, parentFamily, includeBranches, branchGenerations, radius]
   );
 
   useEffect(() => {
     setHighlightedId(null);
-  }, [person.id, mode, chartGenerations, includeBranches, branchGenerations]);
+  }, [person.id, mode, chartGenerations, includeBranches, branchGenerations, radius]);
 
   useEffect(() => {
     if (!showPhotos) {
@@ -104,6 +106,7 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
   const svg = useMemo(() => createPedigreeSvg(data, person.id, {
     generations: chartGenerations,
     mode,
+    radius,
     parentFamily,
     includeBranches,
     branchGenerations,
@@ -119,7 +122,7 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
     lang,
     fonts: chartFonts,
   }), [
-    data, person.id, chartGenerations, mode, parentFamily, includeBranches,
+    data, person.id, chartGenerations, mode, radius, parentFamily, includeBranches,
     branchGenerations, compactBranches, siblingLayout, ancestorOrientation,
     showPlaces, showMarriageYears, showGenerationLabels, showPhotos, chartPhotos, paper, lang,
   ]);
@@ -155,16 +158,17 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
     [svg, posterPages, posterCols, posterRows]
   );
 
+  const exportBase = () => chartExportFilename({ personName: person.name, mode, radius, lang, extension: 'svg' }).replace(/\.svg$/i, '');
   const download = () => {
     const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'anafim-pedigree.svg';
+    a.download = chartExportFilename({ personName: person.name, mode, radius, lang, extension: 'svg' });
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   };
 
-  const downloadPng = () => exportSvgToPng(svg, { filename: 'anafim-pedigree.png', scale: 2 });
+  const downloadPng = () => exportSvgToPng(svg, { filename: chartExportFilename({ personName: person.name, mode, radius, lang, extension: 'png' }), scale: 2 });
 
   const print = async () => {
     // Wait for the embedded chart fonts before opening the print dialog.
@@ -173,8 +177,11 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
     style.textContent = `@page { size: ${paper} ${resolvedPage.orientation}; margin: 10mm; }`;
     document.head.appendChild(style);
     document.body.classList.add('chart-printing');
+    // Browsers use the document title as the suggested PDF filename.
+    const previousTitle = document.title;
+    document.title = exportBase();
     let timer;
-    const cleanup = () => { clearTimeout(timer); document.body.classList.remove('chart-printing'); style.remove(); window.removeEventListener('afterprint', cleanup); };
+    const cleanup = () => { clearTimeout(timer); document.body.classList.remove('chart-printing'); style.remove(); document.title = previousTitle; window.removeEventListener('afterprint', cleanup); };
     window.addEventListener('afterprint', cleanup);
     timer = setTimeout(cleanup, 60000); // Fallback for browsers that do not fire afterprint.
     try { window.print(); } catch (error) { cleanup(); throw error; }
@@ -230,16 +237,37 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
 
   const highlightedPerson = highlightedId ? model.people.get(highlightedId) : null;
   const printNamePt = chartPrintNameSize(svg, paper, { orientation: pageOrientation, posterPages });
+  const radiusCounts = useMemo(() => {
+    if (mode !== 'radius' || !model.distances) return null;
+    const counts = {};
+    for (const d of model.distances.values()) if (d >= 1 && d <= radius) counts[d] = (counts[d] || 0) + 1;
+    return counts;
+  }, [mode, model, radius]);
 
   return <>
     <Dialog title={t('chart.title')} subtitle={t('chart.subtitle')} onClose={onClose} className="pedigree-dialog">
       <div className="chart-controls-grid">
-        <div className="chart-options"><label htmlFor="chart-mode">{t('chart.mode')}</label><select id="chart-mode" value={mode} onChange={e => setMode(e.target.value)}><option value="ancestors">{t('chart.ancestors')}</option><option value="descendants">{t('chart.descendants')}</option></select></div>
-        {mode === 'ancestors' ? <>
+        <div className="chart-options"><label htmlFor="chart-mode">{t('chart.mode')}</label><select id="chart-mode" value={mode} onChange={e => setMode(e.target.value)}><option value="ancestors">{t('chart.ancestors')}</option><option value="descendants">{t('chart.descendants')}</option><option value="radius">{t('chart.radius')}</option></select></div>
+        {mode === 'ancestors' && <>
           <div className="chart-options"><label htmlFor="chart-generations">{t('chart.generations')}</label><select id="chart-generations" value={generations} onChange={e => setGenerations(Number(e.target.value))}><option value="3">{t('chart.three')}</option><option value="4">{t('chart.four')}</option><option value="5">{t('chart.five')}</option><option value="6">{t('chart.six')}</option></select></div>
           <div className="chart-options"><label htmlFor="ancestor-orientation">{t('chart.ancestorOrientation')}</label><select id="ancestor-orientation" value={ancestorOrientation} onChange={e => setAncestorOrientation(e.target.value)}><option value="vertical">{t('chart.vertical')}</option><option value="horizontal">{t('chart.horizontal')}</option></select></div>
-        </> : <>
+        </>}
+        {mode === 'descendants' && <>
           <div className="chart-options"><label htmlFor="descendant-generations">{t('chart.descendantGenerations')}</label><select id="descendant-generations" value={descendantGenerations} onChange={e => setDescendantGenerations(Number(e.target.value))}><option value="2">{t('chart.two')}</option><option value="3">{t('chart.three')}</option><option value="4">{t('chart.four')}</option><option value="5">{t('chart.five')}</option><option value="6">{t('chart.six')}</option></select></div>
+          <div className="chart-options"><label htmlFor="sibling-layout">{t('chart.siblingLayout')}</label><select id="sibling-layout" value={siblingLayout} onChange={e => setSiblingLayout(e.target.value)}><option value="ring">{t('chart.siblingRing')}</option><option value="grid">{t('chart.siblingGrid')}</option></select></div>
+        </>}
+        {mode === 'radius' && <>
+          <div className="chart-options chart-radius-options">
+            <span className="chart-radius-label" id="chart-radius-label">{t('chart.radiusSize')}</span>
+            <div className="chart-radius-checkboxes" role="group" aria-labelledby="chart-radius-label">
+              {[1, 2, 3, 4, 5, 6].map(n => (
+                <label key={n} className={`chart-radius-check${radius === n ? ' selected' : ''}`}>
+                  <input type="checkbox" checked={radius === n} onChange={() => setRadius(n)} aria-label={t('chart.radiusDistance', { n })}/>
+                  <span>{n}</span>
+                </label>
+              ))}
+            </div>
+          </div>
           <div className="chart-options"><label htmlFor="sibling-layout">{t('chart.siblingLayout')}</label><select id="sibling-layout" value={siblingLayout} onChange={e => setSiblingLayout(e.target.value)}><option value="ring">{t('chart.siblingRing')}</option><option value="grid">{t('chart.siblingGrid')}</option></select></div>
         </>}
         <div className="chart-options"><label htmlFor="chart-paper">{t('chart.paper')}</label><select id="chart-paper" value={paper} onChange={e => setPaper(e.target.value)}><option value="A4">A4</option><option value="A3">A3</option><option value="A2">A2</option></select></div>
@@ -255,15 +283,16 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
           {includeBranches && compactBranches && <div className="chart-options"><label htmlFor="sibling-layout">{t('chart.siblingLayout')}</label><select id="sibling-layout" value={siblingLayout} onChange={e => setSiblingLayout(e.target.value)}><option value="ring">{t('chart.siblingRing')}</option><option value="grid">{t('chart.siblingGrid')}</option></select></div>}
         </>}
         {mode === 'descendants' && <p className="chart-note">{t('chart.compactDescendantsHint')}</p>}
+        {mode === 'radius' && radiusCounts && <p className="chart-note chart-radius-summary">{t('chart.radiusSummary', { radius, n: model.people.size })} · {Array.from({ length: radius }, (_, i) => i + 1).map(d => `${t('chart.radiusDistance', { n: d })}: ${radiusCounts[d] || 0}`).join(' · ')}</p>}
         <label className="chart-branch-option"><input type="checkbox" checked={showPlaces} onChange={e => setShowPlaces(e.target.checked)}/>{t('chart.showPlaces')}</label>
         <label className="chart-branch-option"><input type="checkbox" checked={showMarriageYears} onChange={e => setShowMarriageYears(e.target.checked)}/>{t('chart.showMarriageYears')}</label>
-        <label className="chart-branch-option"><input type="checkbox" checked={showGenerationLabels} onChange={e => setShowGenerationLabels(e.target.checked)}/>{t('chart.showGenerationLabels')}</label>
+        {mode !== 'radius' && <label className="chart-branch-option"><input type="checkbox" checked={showGenerationLabels} onChange={e => setShowGenerationLabels(e.target.checked)}/>{t('chart.showGenerationLabels')}</label>}
         <label className="chart-branch-option"><input type="checkbox" checked={showPhotos} onChange={e => setShowPhotos(e.target.checked)}/>{t('chart.showPhotos')}</label>
       </div>
 
       {showPhotos && photosLoaded && Object.keys(chartPhotos).length === 0 && <p className="chart-note">{t('chart.noPhotosAvailable')}</p>}
 
-      <p className="chart-note">{t(mode === 'descendants' ? 'chart.descendantExplanation' : 'chart.explanation')} {t('chart.sexLegend')} {t('chart.unionLegend')}</p>
+      <p className="chart-note">{t(mode === 'radius' ? 'chart.radiusExplanation' : mode === 'descendants' ? 'chart.descendantExplanation' : 'chart.explanation')} {t('chart.sexLegend')} {t('chart.unionLegend')}</p>
 
       <div className="chart-preview-bar">
         <div className="chart-options chart-zoom">
@@ -304,7 +333,7 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
         dangerouslySetInnerHTML={{ __html: svg }}
       />
 
-      {svg.includes('data-layout="graph"') && (mode === 'descendants' || (mode === 'ancestors' && !includeBranches)) && <p className="chart-print-warning" role="status">{t('chart.complexLayout')}</p>}
+      {svg.includes('data-layout="graph"') && mode !== 'radius' && (mode === 'descendants' || (mode === 'ancestors' && !includeBranches)) && <p className="chart-print-warning" role="status">{t('chart.complexLayout')}</p>}
       {printNamePt !== null && printNamePt * (showPlaces ? 10 / 13 : 1) < 7 && <p className="chart-print-warning" role="status">{t('chart.smallPrint')}</p>}
       <p className="chart-note">{t('chart.printHint')}</p>
       <div className="chart-actions">
