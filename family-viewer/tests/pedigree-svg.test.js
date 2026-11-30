@@ -1161,6 +1161,23 @@ test('profile photos embed only validated raster data URLs when enabled', () => 
   assert.doesNotMatch(disabled, /<image |<clipPath /);
 });
 
+test('profile photos render at a larger, clearly readable avatar size', () => {
+  const data = parseGedcom(DEMO_TEXT);
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const svg = createPedigreeSvg(data, '@I2@', {
+    mode: 'descendants',
+    generations: 3,
+    showPhotos: true,
+    photos: { '@I2@': tinyPng },
+    lang: 'he',
+    date,
+  });
+  assert.match(svg, /<image href="[^"]+" x="[^"]+" y="[^"]+" width="40" height="40"/);
+  assert.match(svg, /<clipPath id="avatar-clip-0"><circle cx="[^"]+" cy="[^"]+" r="20"\/><\/clipPath>/);
+  assert.match(svg, /class="avatar-ring"[^>]*r="20"/);
+  assert.ok(new Resvg(svg).render().width > 0);
+});
+
 test('page orientation resolution, poster tiling, and connectedLineage work accurately', () => {
   const data = parseGedcom(DEMO_TEXT);
   // Build a 5-generation binary ancestor tree: 16 top leaves makes horizontal mode taller than wide.

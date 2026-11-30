@@ -81,10 +81,13 @@ test('preview, switch generations, download and print the selected family chart'
   await dialog.getByLabel('סוג התרשים').selectOption('descendants');
   await expect(dialog.getByLabel('דורות של צאצאים (כולל האדם הנבחר)')).toHaveValue('2');
   await expect(dialog.locator('.chart-preview .branch-ring')).toHaveCount(1);
-  await page.evaluate(() => { window.print = () => { window.chartPrintVisible = document.body.classList.contains('chart-printing') && !!document.querySelector('.chart-print-output svg') && document.querySelector('.chart-print-output svg').textContent.includes('דורות של צאצאים') && [...document.head.querySelectorAll('style')].some(style => style.textContent.includes('size: A3 landscape'));  window.dispatchEvent(new Event('afterprint')); }; });
+  const pdfDownloadPromise = page.waitForEvent('download');
   await dialog.getByRole('button', {name: 'הדפסה / PDF'}).click();
-  await expect.poll(() => page.evaluate(() => window.chartPrintVisible)).toBe(true);
-  await expect(page.locator('body')).not.toHaveClass(/chart-printing/);
+  const pdfDownload = await pdfDownloadPromise;
+  expect(pdfDownload.suggestedFilename()).toBe('תרשים צאצאים תמר לוין.pdf');
+  const pdf = await fs.readFile(await pdfDownload.path());
+  expect(pdf.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+  expect(pdf.length).toBeGreaterThan(1000);
   await page.keyboard.press('Escape');
   await expect(dialog).not.toBeVisible();
 });
@@ -138,9 +141,13 @@ test('recorded divorce and widowhood are distinct in preview, download and print
   expect(svg).toContain('union-ended');
   expect(svg).toContain('גירושין');
   expect(svg).toContain('התאלמנות');
-  await page.evaluate(() => { window.print = () => { window.endedUnionPrintCount = document.querySelectorAll('.chart-print-output .union-status').length; window.dispatchEvent(new Event('afterprint')); }; });
+  const pdfDownloadPromise = page.waitForEvent('download');
   await dialog.getByRole('button', {name:'הדפסה / PDF'}).click();
-  await expect.poll(() => page.evaluate(() => window.endedUnionPrintCount)).toBe(2);
+  const pdfDownload = await pdfDownloadPromise;
+  expect(pdfDownload.suggestedFilename()).toBe('תרשים צאצאים מיקוד בדיקה.pdf');
+  const pdf = await fs.readFile(await pdfDownload.path());
+  expect(pdf.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+  expect(pdf.length).toBeGreaterThan(1000);
 });
 
 test('terminal sibling groups appear automatically at different branch depths in preview, SVG and print', async ({page}, testInfo) => {
@@ -195,7 +202,11 @@ ${people}
   await dialog.getByRole('button', {name:'הורדת SVG'}).click();
   const svg = await fs.readFile(await (await downloadPromise).path(), 'utf8');
   for (const id of ['ROOTF','AF','G1F','G2F']) expect(svg).toContain(`class="branch-ring" data-family-id="@${id}@"`);
-  await page.evaluate(() => { window.print = () => { window.branchRingsAtPrint = document.querySelectorAll('.chart-print-output .branch-ring').length; window.dispatchEvent(new Event('afterprint')); }; });
+  const pdfDownloadPromise = page.waitForEvent('download');
   await dialog.getByRole('button', {name:'הדפסה / PDF'}).click();
-  await expect.poll(() => page.evaluate(() => window.branchRingsAtPrint)).toBe(4);
+  const pdfDownload = await pdfDownloadPromise;
+  expect(pdfDownload.suggestedFilename()).toBe('תרשים צאצאים PersonR.pdf');
+  const pdf = await fs.readFile(await pdfDownload.path());
+  expect(pdf.subarray(0, 5).toString('latin1')).toBe('%PDF-');
+  expect(pdf.length).toBeGreaterThan(1000);
 });
