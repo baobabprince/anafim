@@ -476,10 +476,15 @@ export function createPedigreeSvg(
   const boxWidth = 150, boxHeight = 54;
   const spouseWidth = 136, spouseHeight = 46;
   const compactWidth = 126, compactHeight = 44;
+  // Rendered person photos are intentionally a bit larger than small avatars.
+  const avatarSize = 40;
+  const avatarR = avatarSize / 2;
+  const avatarEdgeGap = 6;
+  const avatarTextGap = 4;
   const hasAvatar = id => Boolean(showPhotos && validPhoto(photos?.[id]));
 
   const contentFor = (person, width, minHeight, avatar = false) => {
-    const textWidth = avatar ? width - 50 : width - 16;
+    const textWidth = avatar ? width - avatarSize - 2 * avatarEdgeGap - 2 * avatarTextGap : width - 16;
     const name = wrapChartText(person.name || '—', textWidth, 13).map(text => ({ text, cls: 'name', height: 15 }));
     const birth = getYear(person.birth?.date), death = getYear(person.death?.date);
     const years = birth || death ? [{ text: `${birth || '?'} – ${death || ''}`, cls: 'years', height: 13 }] : [];
@@ -492,7 +497,7 @@ export function createPedigreeSvg(
       for (const text of wrapChartText(`${heading}: ${place}`, textWidth, 10)) places.push({ text, cls: 'place', height: 12 });
     }
     const lines = [...name, ...years, ...places];
-    const height = Math.max(minHeight, avatar ? 46 : 0, 12 + lines.reduce((sum, line) => sum + line.height, 0));
+    const height = Math.max(minHeight, avatar ? avatarSize + 8 : 0, 12 + lines.reduce((sum, line) => sum + line.height, 0));
     return { lines, height };
   };
 
@@ -657,7 +662,7 @@ export function createPedigreeSvg(
     ? pick(' · מסגרת מקווקוות: ילדי אותה משפחה', ' · dashed box: children of one family')
     : pick(' · מעגל מקווקו: ילדי אותה משפחה', ' · dashed ring: children of one family');
   const radiusLegend = isRadius
-    ? pick(' · תג קרבה: 0 = האדם הנבחר · 1 = הורים, ילדים, בני זוג ואחים', ' · distance badge: 0 = selected person · 1 = parents, children, spouses and siblings')
+    ? pick(' · קרבה: 0 = האדם הנבחר · 1 = הורים, ילדים, בני זוג ואחים', ' · distance: 0 = selected person · 1 = parents, children, spouses and siblings')
     : '';
   const legend = pick('נקודה: משפחה · חץ: ילד/ה · חציית קווים אינה קשר', 'Dot: family · arrow: child · crossings: no link')
     + radiusLegend
@@ -706,7 +711,7 @@ export function createPedigreeSvg(
     const radius = sexStyle === 'M' ? 2 : sexStyle === 'F' ? 15 : 6;
     const bh = content.height;
     const avatar = !compact && hasAvatar(id);
-    const textX = avatar ? (en ? x + 17 : x - 17) : x;
+    const textX = avatar ? (en ? x + avatarR + avatarTextGap : x - avatarR - avatarTextGap) : x;
     const total = content.lines.reduce((sum, line) => sum + line.height, 0);
     let baseline = y - total / 2;
     const text = content.lines.map(line => {
@@ -716,17 +721,13 @@ export function createPedigreeSvg(
     let avatarMarkup = '';
     if (avatar) {
       const clipId = `avatar-clip-${clipIndex++}`;
-      const avatarX = en ? x - bw / 2 + 21 : x + bw / 2 - 21;
-      avatarClips.push(`<clipPath id="${clipId}"><circle cx="${avatarX.toFixed(1)}" cy="${y.toFixed(1)}" r="15"/></clipPath>`);
-      avatarMarkup = `<image href="${photos[id]}" x="${(avatarX - 15).toFixed(1)}" y="${(y - 15).toFixed(1)}" width="30" height="30" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clipId})"/><circle class="avatar-ring" cx="${avatarX.toFixed(1)}" cy="${y.toFixed(1)}" r="15"/>`;
+      const avatarX = en ? x - bw / 2 + avatarR + avatarEdgeGap : x + bw / 2 - avatarR - avatarEdgeGap;
+      avatarClips.push(`<clipPath id="${clipId}"><circle cx="${avatarX.toFixed(1)}" cy="${y.toFixed(1)}" r="${avatarR}"/></clipPath>`);
+      avatarMarkup = `<image href="${photos[id]}" x="${(avatarX - avatarR).toFixed(1)}" y="${(y - avatarR).toFixed(1)}" width="${avatarSize}" height="${avatarSize}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clipId})"/><circle class="avatar-ring" cx="${avatarX.toFixed(1)}" cy="${y.toFixed(1)}" r="${avatarR}"/>`;
     }
     const dist = isRadius ? (model.distances?.get(id) ?? 0) : null;
     const distTitle = isRadius ? ` — ${pick('קרבה', 'distance')} ${dist}` : '';
-    const badgeFills = ['#3d4f2f', '#5c6b4a', '#7a8a6a', '#8f9d80', '#a3b096', '#b3c1ac', '#c2cdb8'];
-    const badgeMarkup = isRadius
-      ? `<g class="distance-badge" data-distance="${dist}"><circle cx="${(x + bw / 2 - 13).toFixed(1)}" cy="${(y - bh / 2 + 13).toFixed(1)}" r="10" fill="${badgeFills[Math.min(dist, badgeFills.length - 1)]}" stroke="#fffef9" stroke-width="1.5"/><text class="distance-label" x="${(x + bw / 2 - 13).toFixed(1)}" y="${(y - bh / 2 + 16.5).toFixed(1)}" direction="ltr">${dist}</text></g>`
-      : '';
-    return `<g class="person" data-person-id="${escapeXml(clean(id))}"${compact ? ' data-compact="true"' : ''}${spouse ? ' data-spouse="true"' : ''}${isRadius ? ` data-distance="${dist}"` : ''}><rect class="box${id === focusId ? ' focus' : ''}${compact ? ' compact-box' : ''}${spouse ? ' spouse-box' : ''}" x="${x-bw/2}" y="${y-bh/2}" width="${bw}" height="${bh}" rx="${radius}" data-sex="${sexStyle}"/><title>${escapeXml(clean(`${fullName} — ${sexLabel}${distTitle}`))}</title>${avatarMarkup}${text}${badgeMarkup}</g>`;
+    return `<g class="person" data-person-id="${escapeXml(clean(id))}"${compact ? ' data-compact="true"' : ''}${spouse ? ' data-spouse="true"' : ''}${isRadius ? ` data-distance="${dist}"` : ''}><rect class="box${id === focusId ? ' focus' : ''}${compact ? ' compact-box' : ''}${spouse ? ' spouse-box' : ''}" x="${x-bw/2}" y="${y-bh/2}" width="${bw}" height="${bh}" rx="${radius}" data-sex="${sexStyle}"/><title>${escapeXml(clean(`${fullName} — ${sexLabel}${distTitle}`))}</title>${avatarMarkup}${text}</g>`;
   };
 
   const boxes = [...model.people].filter(([id]) => !clusteredPeople.has(id)).map(([id]) => {
@@ -788,5 +789,5 @@ export function createPedigreeSvg(
   const embedded = validFont(fonts.regular) && validFont(fonts.bold);
   const fontCss = embedded ? `@font-face{font-family:AnafimChart;src:url('${fonts.regular}') format('truetype');font-weight:400}@font-face{font-family:AnafimChart;src:url('${fonts.bold}') format('truetype');font-weight:600}` : '';
   const fontMetadata = embedded && fonts.license ? `<metadata>${escapeXml(clean(fonts.license))}</metadata>` : '';
-  return `<svg xmlns="http://www.w3.org/2000/svg" data-layout="${layoutKind}" class="pedigree-svg" width="${page.width}mm" height="${page.height}mm" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeXml(clean(title))}"><defs><marker id="child-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#7a8a6a"/></marker>${avatarClips.join('')}</defs><style>${fontCss}.pedigree-svg .box{fill:#faf8f4;stroke:#5c6b4a;stroke-width:1.5}.pedigree-svg .box[data-sex="M"]{fill:#edf3f8}.pedigree-svg .box[data-sex="F"]{fill:#f8eef4}.pedigree-svg .box[data-sex="other"]{stroke-dasharray:4 2}.pedigree-svg .box.focus{fill:#e8f0e0;stroke:#3d4f2f;stroke-width:2.2}.pedigree-svg .box.spouse-box{stroke-opacity:0.88}.pedigree-svg .avatar-ring{fill:none;stroke:#7a8a6a;stroke-width:1}.pedigree-svg .name,.pedigree-svg .years,.pedigree-svg .place,.pedigree-svg .title,.pedigree-svg .subtitle,.pedigree-svg .type,.pedigree-svg .union-status,.pedigree-svg .marriage-year,.pedigree-svg .gen-label{font-family:AnafimChart,Arial,sans-serif;text-anchor:middle;fill:#1a1a1a}.pedigree-svg .name{font-size:13px;font-weight:600;unicode-bidi:embed}.pedigree-svg .years{font-size:11px;fill:#555;direction:ltr}.pedigree-svg .place{font-size:10px;fill:#555;unicode-bidi:embed}.pedigree-svg .type{font-size:10px;fill:#6e7a5c;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .union-status{font-size:11px;font-weight:600;fill:#37462e;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .marriage-year{font-size:10px;font-weight:500;fill:#5c6b4a;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .gen-pill{fill:#f1f4ed;stroke:#ccd5c4;stroke-width:1}.pedigree-svg .gen-label{font-size:10px;font-weight:600;fill:#4d5c45}.pedigree-svg .distance-label{font-family:AnafimChart,Arial,sans-serif;font-size:11px;font-weight:700;fill:#fff;text-anchor:middle}.pedigree-svg .title{font-size:20px;font-weight:600;unicode-bidi:embed}.pedigree-svg .subtitle{font-size:12px;fill:#666;unicode-bidi:embed}.pedigree-svg .line{stroke:#7a8a6a;stroke-width:1.5;fill:none}.pedigree-svg .nonbirth{stroke-dasharray:5 3}.pedigree-svg .union-ended{stroke-dasharray:8 3 2 3}.pedigree-svg .ring-outline{fill:#f5f8f0;stroke:#b3c1ac;stroke-width:1;stroke-dasharray:5 4}.pedigree-svg .family-node{fill:#7a8a6a;stroke:#fffef9;stroke-width:1.5}</style>${fontMetadata}<rect width="100%" height="100%" fill="#fffef9"/>${titleLines.map((line, i) => label(width/2, 30 + i*24, line, 'title')).join('')}${label(width/2, 50 + (titleLines.length-1)*24, subtitle, 'subtitle')}${generationGuidesMarkup}${edges}${rings}${boxes}${familyNodes}${legendLines.map((line, i) => label(width/2, height-10-(legendLines.length-1-i)*15, line, 'subtitle')).join('')}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" data-layout="${layoutKind}" class="pedigree-svg" width="${page.width}mm" height="${page.height}mm" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeXml(clean(title))}"><defs><marker id="child-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#7a8a6a"/></marker>${avatarClips.join('')}</defs><style>${fontCss}.pedigree-svg .box{fill:#faf8f4;stroke:#5c6b4a;stroke-width:1.5}.pedigree-svg .box[data-sex="M"]{fill:#edf3f8}.pedigree-svg .box[data-sex="F"]{fill:#f8eef4}.pedigree-svg .box[data-sex="other"]{stroke-dasharray:4 2}.pedigree-svg .box.focus{fill:#e8f0e0;stroke:#3d4f2f;stroke-width:2.2}.pedigree-svg .box.spouse-box{stroke-opacity:0.88}.pedigree-svg .avatar-ring{fill:none;stroke:#7a8a6a;stroke-width:1}.pedigree-svg .name,.pedigree-svg .years,.pedigree-svg .place,.pedigree-svg .title,.pedigree-svg .subtitle,.pedigree-svg .type,.pedigree-svg .union-status,.pedigree-svg .marriage-year,.pedigree-svg .gen-label{font-family:AnafimChart,Arial,sans-serif;text-anchor:middle;fill:#1a1a1a}.pedigree-svg .name{font-size:13px;font-weight:600;unicode-bidi:embed}.pedigree-svg .years{font-size:11px;fill:#555;direction:ltr}.pedigree-svg .place{font-size:10px;fill:#555;unicode-bidi:embed}.pedigree-svg .type{font-size:10px;fill:#6e7a5c;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .union-status{font-size:11px;font-weight:600;fill:#37462e;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .marriage-year{font-size:10px;font-weight:500;fill:#5c6b4a;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .gen-pill{fill:#f1f4ed;stroke:#ccd5c4;stroke-width:1}.pedigree-svg .gen-label{font-size:10px;font-weight:600;fill:#4d5c45}.pedigree-svg .title{font-size:20px;font-weight:600;unicode-bidi:embed}.pedigree-svg .subtitle{font-size:12px;fill:#666;unicode-bidi:embed}.pedigree-svg .line{stroke:#7a8a6a;stroke-width:1.5;fill:none}.pedigree-svg .nonbirth{stroke-dasharray:5 3}.pedigree-svg .union-ended{stroke-dasharray:8 3 2 3}.pedigree-svg .ring-outline{fill:#f5f8f0;stroke:#b3c1ac;stroke-width:1;stroke-dasharray:5 4}.pedigree-svg .family-node{fill:#7a8a6a;stroke:#fffef9;stroke-width:1.5}</style>${fontMetadata}<rect width="100%" height="100%" fill="#fffef9"/>${titleLines.map((line, i) => label(width/2, 30 + i*24, line, 'title')).join('')}${label(width/2, 50 + (titleLines.length-1)*24, subtitle, 'subtitle')}${generationGuidesMarkup}${edges}${rings}${boxes}${familyNodes}${legendLines.map((line, i) => label(width/2, height-10-(legendLines.length-1-i)*15, line, 'subtitle')).join('')}</svg>`;
 }

@@ -1,5 +1,4 @@
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Download, ImageDown, Printer, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   CHART_PAPERS,
@@ -11,7 +10,7 @@ import {
   createPosterTileSvgs,
   resolveChartPage,
 } from './pedigree-svg.js';
-import { exportSvgToPng, photoToSafeDataUrl } from './chart-export.js';
+import { exportChartToPdf, exportSvgToPng, photoToSafeDataUrl } from './chart-export.js';
 import { chartFonts } from './chart-fonts.js';
 import { PersonPhotoContext } from './PersonPhotoContext.jsx';
 import { getBundlePhotoPersonIds, getPersonPhotos } from './photo-storage.js';
@@ -86,7 +85,7 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
             candidate = stored[0] || null;
           }
           if (candidate) {
-            const dataUrl = await photoToSafeDataUrl(candidate, 128);
+            const dataUrl = await photoToSafeDataUrl(candidate, 192);
             if (dataUrl && active) next[id] = dataUrl;
           }
         }
@@ -158,7 +157,6 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
     [svg, posterPages, posterCols, posterRows]
   );
 
-  const exportBase = () => chartExportFilename({ personName: person.name, mode, radius, lang, extension: 'svg' }).replace(/\.svg$/i, '');
   const download = () => {
     const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
     const a = document.createElement('a');
@@ -170,22 +168,17 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
 
   const downloadPng = () => exportSvgToPng(svg, { filename: chartExportFilename({ personName: person.name, mode, radius, lang, extension: 'png' }), scale: 2 });
 
-  const print = async () => {
-    // Wait for the embedded chart fonts before opening the print dialog.
-    if (document.fonts?.ready) await document.fonts.ready;
-    const style = document.createElement('style');
-    style.textContent = `@page { size: ${paper} ${resolvedPage.orientation}; margin: 10mm; }`;
-    document.head.appendChild(style);
-    document.body.classList.add('chart-printing');
-    // Browsers use the document title as the suggested PDF filename.
-    const previousTitle = document.title;
-    document.title = exportBase();
-    let timer;
-    const cleanup = () => { clearTimeout(timer); document.body.classList.remove('chart-printing'); style.remove(); document.title = previousTitle; window.removeEventListener('afterprint', cleanup); };
-    window.addEventListener('afterprint', cleanup);
-    timer = setTimeout(cleanup, 60000); // Fallback for browsers that do not fire afterprint.
-    try { window.print(); } catch (error) { cleanup(); throw error; }
-  };
+  // Rasterize the chart and save it as a PDF with the same descriptive
+  // filename as the SVG and PNG downloads, on the chosen paper size.
+  const downloadPdf = () => exportChartToPdf(
+    posterTiles.map(tile => tile.svg),
+    {
+      filename: chartExportFilename({ personName: person.name, mode, radius, lang, extension: 'pdf' }),
+      scale: 2,
+      pageWidthMm: resolvedPage.width,
+      pageHeightMm: resolvedPage.height,
+    }
+  );
 
   const handlePointerDown = e => {
     if (e.button !== 0 || !previewRef.current) return;
@@ -339,14 +332,8 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
       <div className="chart-actions">
         <button type="button" className="button button-primary" onClick={download}><Download size={16}/>{t('chart.download')}</button>
         <button type="button" className="button button-white" onClick={downloadPng}><ImageDown size={16}/>{t('chart.downloadPng')}</button>
-        <button type="button" className="button button-white" onClick={print}><Printer size={16}/>{t('chart.print')}</button>
+        <button type="button" className="button button-white" onClick={downloadPdf}><Printer size={16}/>{t('chart.print')}</button>
       </div>
     </Dialog>
-    {createPortal(
-      posterPages === '1x1'
-        ? <div className="chart-print-output" style={{ '--chart-page-width': `${resolvedPage.width - 20}mm`, '--chart-page-height': `${resolvedPage.height - 20}mm` }} dangerouslySetInnerHTML={{ __html: svg }}/>
-        : <div className="chart-print-output" style={{ '--chart-page-width': `${resolvedPage.width - 20}mm`, '--chart-page-height': `${resolvedPage.height - 20}mm` }}>{posterTiles.map(tile => <div key={tile.index} className="chart-print-page" dangerouslySetInnerHTML={{ __html: tile.svg }}/>)}</div>,
-      document.body
-    )}
   </>;
 }

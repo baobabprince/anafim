@@ -70,12 +70,12 @@ test('half-siblings are distance 1, aunts/uncles 2 and cousins 3', () => {
   assert.ok(!r2.people.has('@K@'));
 });
 
-test('radius SVG shows distance badges, title and subtitle, and renders', () => {
+test('radius SVG shows title, subtitle and distance attributes without badges, and renders', () => {
   const data = parseGedcom(DEMO_TEXT);
   const svg1 = createPedigreeSvg(data, '@I1@', { ...opts, mode: 'radius', radius: 1, lang: 'he' });
   assert.match(svg1, /תרשים רדיוס/);
   assert.match(svg1, /רדיוס 1/);
-  assert.match(svg1, /distance-badge/);
+  assert.doesNotMatch(svg1, /distance-badge/);
   assert.match(svg1, /data-distance="0"/);
   assert.match(svg1, /data-distance="1"/);
   assert.doesNotMatch(svg1, /data-distance="2"/);

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Chart exports and radius chart
+
+- Person photos in printable charts are larger (40px avatars with a sharper 192px embedded raster), both in the preview and in SVG/PNG/PDF exports.
+- The radius chart no longer shows a distance badge (circle with the number) on each person card; the radius summary and distance explanations remain.
+- The chart PDF is now generated and downloaded directly with the same descriptive filename as the SVG and PNG exports (e.g. `תרשים רדיוס 2 שלמה כהן.pdf`) on the chosen paper size, instead of relying on the browser's print dialog suggested name. Poster tiling (1x1 / 2x1 / 2x2) is preserved across PDF pages.
+
 ## 2.0.1 — 2026-10-18
 
 - Replaced header-first encoding guesses with a shared byte-based decoder: UTF-8/UTF-16 BOMs, structural BOM-less UTF-16, whole-file UTF-8 validation, legacy declarations and conservative damaged-UTF-8 handling.
