@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Remarriages in charts
+
+- When a person appears in two or more unions, each family dot is labelled with its order (e.g. "נישואין ראשונים" / "נישואין שניים"). The order comes from marriage years, the first child's birth year, or the other partner's birth year; without dates for every union, the GEDCOM FAMS order is used.
+- Widowhood is now also shown when the dates establish it: the partner died, the survivor outlived them, and the survivor's next union began no earlier than that death (the label shows that year). A death alone, or a documented divorce, never produces this label; the legend explains the year-based widowhood.
+- The ancestor chart keeps its dedicated layout (vertical and horizontal) when a parent of the selected person remarried: the second spouse is placed on the parent's outer side, and the half siblings go beside the focus row under their own union. The later union is drawn on its own line, so it can no longer be read as a continuation of the first one or as passing through the first spouse.
+- Descendant charts reserve enough room for longer union labels beside facing spouse gutters.
+
 ### Chart exports and radius chart
 
 - Person photos in printable charts are larger (40px avatars with a sharper 192px embedded raster), both in the preview and in SVG/PNG/PDF exports.

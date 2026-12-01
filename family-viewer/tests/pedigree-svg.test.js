@@ -599,8 +599,10 @@ test('documented union endings style only the matching partner edges in both cha
     for (const id of ['@A@','@D@']) assert.match(svg, new RegExp(`data-family-id="@FU@" data-person-id="${id}" data-relation="partner"><polyline class="line"`));
     assert.match(svg, /data-family-id="@FD@" data-person-id="@AD@" data-relation="child"><polyline class="line nonbirth"/);
     assert.doesNotMatch(svg, /class="line nonbirth union-ended"/);
-    assert.match(svg, />divorce<\/text>/);
-    assert.match(svg, />widowhood<\/text>/);
+    // Focus has three unions on screen, so each is numbered before its ending.
+    assert.match(svg, />1st marriage · divorce<\/text>/);
+    assert.match(svg, />2nd marriage · widowhood<\/text>/);
+    assert.match(svg, />3rd marriage<\/text>/);
     assert.match(svg, /Dashed partner line: recorded divorce or widowhood/);
     const model = buildPedigreeGraph(data, '@A@', options);
     for (const id of model.people.keys()) assert.equal((svg.match(new RegExp(`class="person" data-person-id="${id}"`, 'g')) || []).length, 1);
@@ -611,8 +613,9 @@ test('documented union endings style only the matching partner edges in both cha
     assert.ok(new Resvg(svg).render().width > 0);
   }
   const he = createPedigreeSvg(data, '@A@', {mode:'descendants', lang:'he'});
-  assert.match(he, />גירושין<\/text>/);
-  assert.match(he, />התאלמנות<\/text>/);
+  assert.match(he, />נישואין ראשונים · גירושין<\/text>/);
+  assert.match(he, />נישואין שניים · התאלמנות<\/text>/);
+  assert.match(he, />נישואין שלישיים<\/text>/);
   assert.match(he, /קו זוגיות מקווקו/);
 });
 
@@ -1002,8 +1005,15 @@ test('staggered descendant couples handle multiline places, two marriages, union
     const svg = createPedigreeSvg(data, '@R@', { mode: 'descendants', generations: 3, showPlaces: true, lang, date });
     assert.match(svg, /data-layout="family-tree"/);
     assert.match(svg, /class="branch-ring" data-family-id="@F2B@"/);
-    assert.match(svg, lang === 'he' ? />גירושין<\/text>/ : />divorce<\/text>/);
-    assert.match(svg, lang === 'he' ? />התאלמנות<\/text>/ : />widowhood<\/text>/);
+    assert.match(svg, lang === 'he' ? />(?:נישואין ראשונים · )?גירושין<\/text>/ : />(?:1st marriage · )?divorce<\/text>/);
+    assert.match(svg, lang === 'he' ? />(?:נישואין שניים · )?התאלמנות<\/text>/ : />(?:2nd marriage · )?widowhood<\/text>/);
+    // Union labels beside facing gutters must not run into each other.
+    const labels = [...svg.matchAll(/<text class="union-status" x="([\d.]+)" y="([\d.]+)"[^>]*>([^<]*)<\/text>/g)]
+      .map(m => ({ x: Number(m[1]), y: Number(m[2]), half: m[3].length * 3.2 }));
+    for (let i = 0; i < labels.length; i++) for (let j = 0; j < i; j++) {
+      const a = labels[i], b = labels[j];
+      assert.ok(Math.abs(a.y - b.y) >= 11 || Math.abs(a.x - b.x) >= a.half + b.half, `${lang}: union labels must not overlap`);
+    }
     const { people, lines } = chartGeometry(svg);
     const boxes = [...people.values()];
     for (let i = 0; i < boxes.length; i++) for (let j = 0; j < i; j++) {

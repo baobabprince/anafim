@@ -193,7 +193,8 @@ export function wrapChartText(value, maxWidth, fontSize = 13) {
 }
 
 // Only family-specific, explicitly recorded evidence is used. A person's death
-// or an individual marital status alone cannot establish which union ended.
+// or an individual marital status alone cannot establish which union ended
+// (see inferredWidowhood for the narrower date-based case of a remarriage).
 export function documentedUnionEnd(family) {
   if (!family) return [];
   const divorceTerms = new Set(['divorce', 'divorced', 'גירושין', 'גירושים', 'גרוש', 'גרושה', 'גרושים', 'גרושות']);
@@ -205,6 +206,67 @@ export function documentedUnionEnd(family) {
   if ((family.divorce && affirmative(family.divorce)) || tags.some(tag => divorceTerms.has(tag))) results.push('divorce');
   if (tags.some(tag => widowTerms.has(tag))) results.push('widowhood');
   return results;
+}
+
+// Earliest plausible start year of a union: documented marriage, else the
+// first recorded child's birth, else the other partner's birth + 15 (a lower
+// bound — nobody marries a toddler). `exact` tells whether it is a real date.
+function unionStartYear(data, fid, personId) {
+  const family = data?.families?.[fid];
+  if (!family) return null;
+  const married = getYear(family.marriage?.date);
+  if (married) return { year: married, exact: true };
+  const births = (family.children || []).map(id => getYear(data.people[id]?.birth?.date)).filter(Boolean);
+  if (births.length) return { year: Math.min(...births), exact: true };
+  const others = (family.partners || []).filter(id => id !== personId).map(id => getYear(data.people[id]?.birth?.date)).filter(Boolean);
+  if (others.length) return { year: Math.max(...others) + 15, exact: false };
+  return null;
+}
+
+/**
+ * A person's unions in chronological order. Uses recorded years when every
+ * union has one (marriage, first child, or the other partner's birth as a
+ * lower bound); otherwise keeps the GEDCOM FAMS order, which most programs
+ * write chronologically.
+ */
+export function unionChronology(data, personId) {
+  const person = data?.people?.[personId];
+  if (!person) return [];
+  const fids = [...new Set(person.spouseFamilies || [])].filter(fid => data.families?.[fid]?.partners?.includes(personId));
+  const keyed = fids.map((fid, index) => ({ fid, index, start: unionStartYear(data, fid, personId)?.year ?? null }));
+  if (keyed.every(item => item.start != null)) keyed.sort((a, b) => a.start - b.start || a.index - b.index);
+  return keyed.map(item => item.fid);
+}
+
+/**
+ * Widowhood that follows from recorded dates rather than an explicit tag:
+ * one partner died, the survivor outlived them, and the survivor's next
+ * union began no earlier than that death. Returns { year, survivor } or null.
+ * A death alone is never enough — every union eventually ends that way, and
+ * an undocumented divorce may have come first.
+ */
+export function inferredWidowhood(data, fid) {
+  const family = data?.families?.[fid];
+  const partners = [...new Set(family?.partners || [])].filter(id => data.people[id]);
+  if (partners.length !== 2) return null;
+  if (documentedUnionEnd(family).includes('divorce')) return null;
+  const married = getYear(family.marriage?.date);
+  for (const [survivor, deceased] of [partners, [...partners].reverse()]) {
+    const died = getYear(data.people[deceased].death?.date);
+    if (!died) continue;
+    const survivorDied = getYear(data.people[survivor].death?.date);
+    if (survivorDied && survivorDied < died) continue;
+    // A marriage recorded after the death is contradictory; say nothing.
+    // (Children's birth years are not used here: one misdated child must not
+    // hide a remarriage that the dates otherwise show clearly.)
+    if (married && married > died) continue;
+    const later = unionChronology(data, survivor).filter(other => other !== fid).some(other => {
+      const otherStart = unionStartYear(data, other, survivor);
+      return otherStart && otherStart.year >= died;
+    });
+    if (later) return { year: died, survivor };
+  }
+  return null;
 }
 
 /**
@@ -470,6 +532,51 @@ export function createPedigreeSvg(
     }
   }
   const unionLabel = status => status.map(item => item === 'divorce' ? pick('גירושין', 'divorce') : pick('התאלמנות', 'widowhood')).join(' / ');
+
+  // A person shown in two or more unions gets each one numbered, so a second
+  // marriage is never mistaken for the first (or for a concurrent one).
+  const displayedUnions = new Map();
+  for (const [id, family] of model.families) for (const p of family.partners) {
+    if (!displayedUnions.has(p)) displayedUnions.set(p, []);
+    displayedUnions.get(p).push(id);
+  }
+  const ordinalWord = n => en
+    ? `${n}${n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th'} marriage`
+    : (['ראשונים', 'שניים', 'שלישיים', 'רביעיים', 'חמישיים', 'שישיים'][n - 1] ? `נישואין ${['ראשונים', 'שניים', 'שלישיים', 'רביעיים', 'חמישיים', 'שישיים'][n - 1]}` : `נישואין ${n}`);
+  const unionOrdinals = new Map();
+  for (const [personId, fids] of displayedUnions) {
+    if (fids.length < 2) continue;
+    const order = unionChronology(data, personId);
+    for (const fid of fids) {
+      const n = order.indexOf(fid) + 1;
+      if (!n) continue;
+      if (!unionOrdinals.has(fid)) unionOrdinals.set(fid, []);
+      unionOrdinals.get(fid).push({ personId, n });
+    }
+  }
+  const firstName = id => clean(model.people.get(id)?.name || '').trim().split(/\s+/)[0] || '';
+  const ordinalLabel = entries => {
+    if (!entries?.length) return '';
+    if (entries.length === 1 || entries.every(e => e.n === entries[0].n)) return ordinalWord(entries[0].n);
+    return entries.map(e => `${ordinalWord(e.n)} (${firstName(e.personId)})`).join(' · ');
+  };
+  const inferredWidowed = new Map();
+  for (const [id, family] of model.families) {
+    if (unionEnds.has(id) || family.partners.size < 2) continue;
+    const inferred = inferredWidowhood(data, id);
+    if (inferred) inferredWidowed.set(id, inferred);
+  }
+  const endedUnions = new Set([...unionEnds.keys(), ...inferredWidowed.keys()]);
+  // One annotation per family node: union number, then how it ended.
+  const familyNotes = new Map();
+  for (const [id] of model.families) {
+    const status = unionEnds.get(id);
+    const parts = [
+      ordinalLabel(unionOrdinals.get(id)),
+      status ? unionLabel(status) : inferredWidowed.has(id) ? pick(`התאלמנות ${inferredWidowed.get(id).year}`, `widowhood ${inferredWidowed.get(id).year}`) : '',
+    ].filter(Boolean);
+    if (parts.length) familyNotes.set(id, parts.join(' · '));
+  }
   const personKey = id => `p:${id}`;
   const familyKey = id => `f:${id}`;
   const clusterKey = (id, index) => JSON.stringify(['cluster', id, index]);
@@ -619,9 +726,9 @@ export function createPedigreeSvg(
 
   for (const [id] of model.people) if (!clusteredPeople.has(id)) graph.setNode(personKey(id), { width: boxWidth, height: normalContent.get(id).height });
   for (const [id, family] of model.families) {
-    const status = unionEnds.get(id);
+    const note = familyNotes.get(id);
     const mLabel = marriageYears.get(id);
-    const w = Math.max(16, status ? unionLabel(status).length * 8 + 16 : 16, mLabel ? mLabel.length * 7.5 + 16 : 16);
+    const w = Math.max(16, note ? note.length * 7.5 + 16 : 16, mLabel ? mLabel.length * 7.5 + 16 : 16);
     graph.setNode(familyKey(id), { width: w, height: 16 });
     for (const personId of family.partners) graph.setEdge(personKey(personId), familyKey(id), { kind: 'partner', familyId: id, personId });
     for (const personId of family.children) if (!clusteredPeople.has(personId)) graph.setEdge(familyKey(id), personKey(personId), { kind: 'child', familyId: id, personId });
@@ -634,10 +741,10 @@ export function createPedigreeSvg(
 
   const treeLayout = model.mode === 'descendants' && layoutDescendantTree(graph, model, focusId, {
     clusters, familyClusters, personKey, familyKey,
-    boxWidth, spouseWidth, spouseContent, unionEnds, marriageYears, showMarriageYears, rtl: !en,
+    boxWidth, spouseWidth, spouseContent, unionEnds: familyNotes, marriageYears, showMarriageYears, rtl: !en,
   });
   const ancestorLayout = !treeLayout && model.mode === 'ancestors' && !clusters.size && layoutAncestorTree(graph, model, focusId, {
-    personKey, familyKey, boxWidth, unionEnds, marriageYears, showMarriageYears, rtl: !en, orientation: ancestorOrientation,
+    personKey, familyKey, boxWidth, unionEnds: familyNotes, marriageYears, showMarriageYears, rtl: !en, orientation: ancestorOrientation,
   });
   if (!treeLayout && !ancestorLayout) dagre.layout(graph);
 
@@ -669,8 +776,11 @@ export function createPedigreeSvg(
     + (clusters.size ? clusterLegend : '');
   const titleLines = wrapChartText(title, width - 70, 20);
   const sexLegend = pick('מין מתועד: פינות חדות — זכר · עגולות — נקבה · מסגרת מקווקוות — אחר/לא צוין', 'Recorded sex: square corners — male · rounded — female · dashed box — other/unspecified');
-  const unionLegend = pick('קו זוגיות מקווקו: גירושין או התאלמנות מתועדים', 'Dashed partner line: recorded divorce or widowhood');
-  const legendLines = [...wrapChartText(legend, width - 70, 12), ...wrapChartText(sexLegend, width - 70, 12), ...(unionEnds.size ? wrapChartText(unionLegend, width - 70, 12) : [])];
+  const inferredLegend = pick('התאלמנות עם שנה: לפי שנת פטירת בן/בת הזוג, שקדמה לנישואין הבאים', 'widowhood with a year: from the partner’s death year, before the next marriage');
+  const unionLegend = unionEnds.size
+    ? pick('קו זוגיות מקווקו: גירושין או התאלמנות מתועדים', 'Dashed partner line: recorded divorce or widowhood') + (inferredWidowed.size ? ` · ${inferredLegend}` : '')
+    : pick(`קו זוגיות מקווקו: ${inferredLegend}`, `Dashed partner line: ${inferredLegend}`);
+  const legendLines = [...wrapChartText(legend, width - 70, 12), ...wrapChartText(sexLegend, width - 70, 12), ...(endedUnions.size ? wrapChartText(unionLegend, width - 70, 12) : [])];
 
   const basePadX = (width - graph.graph().width - genGuideSideW) / 2;
   const offsetX = genGuideSideW ? (en ? basePadX + genGuideSideW : basePadX) : (width - graph.graph().width) / 2;
@@ -690,7 +800,7 @@ export function createPedigreeSvg(
     const typeName = { adopted: pick('אימוץ', 'adopted'), foster: pick('אומנה', 'foster'), sealing: pick('שיוך', 'sealing') }[type] || type;
     const middle = info.points[Math.floor(info.points.length / 2)];
     const annotation = nonBirth ? label(middle.x + offsetX + 8, middle.y + offsetY - 5, typeName, 'type') : '';
-    const endedUnion = info.kind === 'partner' && unionEnds.has(info.familyId);
+    const endedUnion = info.kind === 'partner' && endedUnions.has(info.familyId);
     const identity = info.kind === 'cluster' ? '' : ` data-person-id="${escapeXml(clean(info.personId))}"`;
     return `<g data-family-id="${escapeXml(clean(info.familyId))}"${identity} data-relation="${info.kind}"><polyline class="line${nonBirth ? ' nonbirth' : ''}${endedUnion ? ' union-ended' : ''}" points="${points}"${info.kind === 'child' ? ' marker-end="url(#child-arrow)"' : ''}/>${annotation}</g>`;
   }).join('');
@@ -766,10 +876,10 @@ export function createPedigreeSvg(
 
   const familyNodes = [...model.families].map(([id]) => {
     const node = graph.node(familyKey(id));
-    const status = unionEnds.get(id);
+    const status = familyNotes.get(id);
     const lx = node.labelX ?? node.x;
     const ly = node.labelY ?? (node.y - 10);
-    const annotation = status ? label(lx + offsetX, ly + offsetY, unionLabel(status), 'union-status') : '';
+    const annotation = status ? label(lx + offsetX, ly + offsetY, status, 'union-status') : '';
     const mYear = marriageYears.get(id);
     const mx = node.marriageX ?? node.x;
     const my = node.marriageY ?? (node.y - (status ? 23 : 10));
