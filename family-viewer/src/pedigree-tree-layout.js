@@ -123,7 +123,10 @@ export function layoutDescendantTree(
     } else {
       for (const family of families) {
         const statusW = familyLabelWidth(family.fid);
-        const minW = family.partner ? spouseWidth + 44 + statusW : Math.max(boxWidth, statusW);
+        // The label sits beside the inner gutter of a centred spouse box, so
+        // reserve its full width on that side, not just once overall.
+        const gutterLabelW = statusW ? 2 * (spouseWidth / 2 + 16 + Math.max(20, (statusW - 16) * 0.45) * 2) : 0;
+        const minW = family.partner ? Math.max(spouseWidth + 44 + statusW, gutterLabelW) : Math.max(boxWidth, statusW);
         family.width = Math.max(family.childrenWidth, minW);
       }
     }

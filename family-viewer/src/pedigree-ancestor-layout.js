@@ -1,7 +1,10 @@
 // Dedicated symmetric layout for pure ancestor charts (vertical or horizontal).
 // Handles a binary ancestor tree plus focus person's siblings, single partner,
 // and children; falls back to the general dagre layout for pedigree collapse,
-// side branches, or multiple spouse families of focus/ancestors.
+// side branches, or multiple spouse families of the focus or older ancestors.
+// A parent of the focus may have one further union (a remarriage with half
+// siblings): that spouse is placed on the parent's outer side, the half
+// siblings beside the focus row, so the two unions never share lines.
 
 const SAFE_GAP = 35;
 const PARTNER_DIST = 185;
@@ -60,7 +63,7 @@ export function layoutAncestorTree(
     if (usedFamilies.has(parentFid)) return null;
     const fam = model.families.get(parentFid);
     if (id !== focusId && fam.children.size > 1) return null;
-    if (id !== focusId && (partnerToFamilies.get(id)?.length || 0) > 1) return null;
+    if (gen > 1 && (partnerToFamilies.get(id)?.length || 0) > 1) return null;
     usedFamilies.add(parentFid);
 
     const ordered = orderCouple([...fam.partners], model.people, rtl);
@@ -115,6 +118,34 @@ export function layoutAncestorTree(
     }
   }
 
+  // Further unions of the focus's parents, each with documented half siblings.
+  const extraFamilies = [];
+  if (focusParentFid) for (const parent of model.families.get(focusParentFid).partners) {
+    const others = (partnerToFamilies.get(parent) || []).filter(fid => fid !== focusParentFid);
+    if (others.length > 1) return false;
+    for (const fid of others) {
+      if (usedFamilies.has(fid)) return false;
+      const fam = model.families.get(fid);
+      const spouse = [...fam.partners].find(p => p !== parent) || null;
+      if (spouse) {
+        if (accountedPeople.has(spouse)) return false;
+        if ((partnerToFamilies.get(spouse)?.length || 0) !== 1) return false;
+        if ((childToFamilies.get(spouse)?.length || 0) > 0) return false;
+        accountedPeople.add(spouse);
+      }
+      const children = [...fam.children];
+      if (!children.length) return false;
+      for (const child of children) {
+        if (accountedPeople.has(child)) return false;
+        if ((partnerToFamilies.get(child)?.length || 0) > 0) return false;
+        if ((childToFamilies.get(child)?.length || 0) !== 1) return false;
+        accountedPeople.add(child);
+      }
+      usedFamilies.add(fid);
+      extraFamilies.push({ fid, parent, spouse, children });
+    }
+  }
+
   if (usedFamilies.size !== model.families.size || accountedPeople.size !== model.people.size) return false;
   for (const id of model.people.keys()) if (!graph.node(personKey(id))) return false;
   for (const fid of model.families.keys()) if (!graph.node(familyKey(fid))) return false;
@@ -131,6 +162,7 @@ export function layoutAncestorTree(
       graph, model, focusId, ancRoot, focusParentFid, focusSiblings,
       focusSpouseFid, focusPartner, focusChildren, personKey, familyKey,
       boxWidth, unionEnds, marriageYears, showMarriageYears, rtl, hasLabelWidth,
+      extraFamilies,
     });
   }
 
@@ -138,6 +170,7 @@ export function layoutAncestorTree(
     graph, model, focusId, ancRoot, focusParentFid, focusSiblings,
     focusSpouseFid, focusPartner, focusChildren, personKey, familyKey,
     boxWidth, unionEnds, marriageYears, showMarriageYears, rtl, hasLabelWidth,
+    extraFamilies,
   });
 }
 
@@ -158,6 +191,7 @@ function layoutVertical({
   graph, focusId, ancRoot, focusParentFid, focusSiblings,
   focusSpouseFid, focusPartner, focusChildren, personKey, familyKey,
   boxWidth, unionEnds, marriageYears, showMarriageYears, rtl, hasLabelWidth,
+  extraFamilies = [],
 }) {
   // Measure ancestor subtrees bottom-up (from focus up to oldest generation)
   let maxGen = 0;
@@ -272,6 +306,10 @@ function layoutVertical({
   if (focusPartner) {
     rowHeights.set(maxGen, Math.max(rowHeights.get(maxGen) || 0, graph.node(personKey(focusPartner)).height));
   }
+  for (const extra of extraFamilies) {
+    for (const child of extra.children) rowHeights.set(maxGen, Math.max(rowHeights.get(maxGen) || 0, graph.node(personKey(child)).height));
+    if (extra.spouse) rowHeights.set(maxGen - 1, Math.max(rowHeights.get(maxGen - 1) || 0, graph.node(personKey(extra.spouse)).height));
+  }
   const hasChildrenRow = focusChildren.length > 0;
   if (hasChildrenRow) {
     let maxChildH = 0;
@@ -362,6 +400,73 @@ function layoutVertical({
     }
   }
 
+  // Remarriages of the focus's parents: the half siblings go beyond the focus
+  // row on that parent's outer side, the union dot is centred above them, and
+  // the other spouse sits past the dot, so each partner line runs alone.
+  const extraLabelW = fid => (unionEnds?.has(fid) || (showMarriageYears && marriageYears?.has(fid))) ? hasLabelWidth(fid) : 0;
+  if (extraFamilies.length) {
+    const rowIds = [focusId, ...focusSiblings, ...(focusPartner ? [focusPartner] : [])];
+    let rowMin = Infinity, rowMax = -Infinity;
+    for (const id of rowIds) {
+      const n = graph.node(personKey(id));
+      rowMin = Math.min(rowMin, n.x - n.width / 2);
+      rowMax = Math.max(rowMax, n.x + n.width / 2);
+    }
+    const mainJ = graph.node(familyKey(focusParentFid));
+    const siblingSide = rtl ? 1 : -1;
+    for (const extra of extraFamilies) {
+      const pNode = graph.node(personKey(extra.parent));
+      const side = Math.abs(pNode.x - mainJ.x) > 1 ? Math.sign(pNode.x - mainJ.x) : siblingSide;
+      const ordered = rtl ? [...extra.children].reverse() : [...extra.children];
+      const groupW = ordered.length * boxWidth + (ordered.length - 1) * SAFE_GAP;
+      const rowEdge = side > 0 ? rowMax : rowMin;
+      const labelGap = (extraLabelW(focusParentFid) + extraLabelW(extra.fid)) / 2 + 12;
+      const reach = Math.max(
+        PARTNER_DIST / 2,
+        side * (rowEdge - pNode.x) + 2 * SAFE_GAP + groupW / 2,
+        side * (mainJ.x - pNode.x) + labelGap,
+      );
+      const j = graph.node(familyKey(extra.fid));
+      j.x = pNode.x + side * reach;
+      j.y = mainJ.y;
+      setFamilyAnnotationCoords(j, j.x, j.y, extra.fid, unionEnds, marriageYears, showMarriageYears);
+      if (extra.spouse) {
+        const sNode = graph.node(personKey(extra.spouse));
+        sNode.x = pNode.x + side * Math.max(PARTNER_DIST, reach + boxWidth / 2 + SAFE_GAP);
+        sNode.y = pNode.y;
+      }
+      let cx = j.x - groupW / 2;
+      for (const child of ordered) {
+        const cNode = graph.node(personKey(child));
+        cNode.x = cx + boxWidth / 2;
+        cNode.y = rowCenters.get(maxGen);
+        cx += boxWidth + SAFE_GAP;
+      }
+      if (side > 0) rowMax = cx - SAFE_GAP; else rowMin = j.x - groupW / 2;
+    }
+  }
+
+  // Keep every node inside the margins after any outward placement.
+  let chartWidth = totalWidth;
+  if (extraFamilies.length) {
+    let minX = Infinity, maxX = -Infinity;
+    for (const key of graph.nodes()) {
+      const n = graph.node(key);
+      if (n.x == null) continue;
+      minX = Math.min(minX, n.x - n.width / 2);
+      maxX = Math.max(maxX, n.x + n.width / 2);
+    }
+    const shift = MARGIN - minX;
+    if (shift > 0) for (const key of graph.nodes()) {
+      const n = graph.node(key);
+      if (n.x == null) continue;
+      n.x += shift;
+      if (n.labelX != null) n.labelX += shift;
+      if (n.marriageX != null) n.marriageX += shift;
+    }
+    chartWidth = Math.max(totalWidth, maxX + Math.max(0, shift) - MARGIN);
+  }
+
   // Record generation guides (1 = focus gen, 2 = parents, ..., plus 0/Children if present)
   const generations = [];
   for (let g = maxGen; g >= 0; g--) {
@@ -371,7 +476,7 @@ function layoutVertical({
     generations.push({ depth: -1, labelIndex: 0, axis: 'y', pos: rowCenters.get(maxGen + 1) });
   }
 
-  graph.graph().width = totalWidth + MARGIN * 2;
+  graph.graph().width = chartWidth + MARGIN * 2;
   graph.graph().height = top + 20;
   graph.graph().generations = generations;
   graph.graph().horizontal = false;
@@ -384,10 +489,18 @@ function layoutVertical({
   };
   markAncFam(ancRoot);
   if (focusSpouseFid) familyRow.set(focusSpouseFid, maxGen);
+  for (const extra of extraFamilies) familyRow.set(extra.fid, maxGen - 1);
+  const extraFids = new Set(extraFamilies.map(extra => extra.fid));
 
   for (const edge of graph.edges()) {
     const info = graph.edge(edge), source = graph.node(edge.v), target = graph.node(edge.w);
-    if (info.kind === 'partner') {
+    if (info.kind === 'partner' && extraFids.has(info.familyId)) {
+      // A later union is drawn side to side at box height, then down to its
+      // dot, so it cannot be read as a continuation of the first union's line.
+      const sign = Math.sign(target.x - source.x) || 1;
+      const start = { x: source.x + sign * source.width / 2, y: source.y };
+      info.points = [start, { x: target.x, y: start.y }, { x: target.x, y: target.y }];
+    } else if (info.kind === 'partner') {
       const start = { x: source.x, y: source.y + source.height / 2 };
       const midY = (start.y + target.y) / 2;
       info.points = [start, { x: start.x, y: midY }, { x: target.x, y: midY }, { x: target.x, y: target.y }];
@@ -404,6 +517,7 @@ function layoutHorizontal({
   graph, focusId, ancRoot, focusParentFid, focusSiblings,
   focusSpouseFid, focusPartner, focusChildren, personKey, familyKey,
   boxWidth, unionEnds, marriageYears, showMarriageYears, rtl, hasLabelWidth,
+  extraFamilies = [],
 }) {
   const colGap = 86;
   const colStep = boxWidth + colGap; // 236px
@@ -586,15 +700,76 @@ function layoutHorizontal({
     generations.push({ depth: -1, labelIndex: 0, axis: 'x', pos: colCenterX(-1) });
   }
 
+  // Remarriages of the focus's parents (rotated version of the vertical
+  // layout): the other spouse is stacked on the parent's outer side in the
+  // same column, joined through a dot between the two boxes; half siblings
+  // continue the focus column beyond the full siblings.
+  let chartHeight = totalHeight + 40;
+  const extraFids = new Set(extraFamilies.map(extra => extra.fid));
+  if (extraFamilies.length) {
+    const col0 = col0Items.map(id => graph.node(personKey(id)));
+    let colMin = Math.min(...col0.map(n => n.y - n.height / 2));
+    let colMax = Math.max(...col0.map(n => n.y + n.height / 2));
+    const mainJ = graph.node(familyKey(focusParentFid));
+    for (const extra of extraFamilies) {
+      const pNode = graph.node(personKey(extra.parent));
+      const side = Math.abs(pNode.y - mainJ.y) > 1 ? Math.sign(pNode.y - mainJ.y) : -1;
+      const heights = extra.children.map(id => graph.node(personKey(id)).height);
+      const groupH = heights.reduce((sum, h) => sum + h, 0) + (heights.length - 1) * V_GAP;
+      const colEdge = side > 0 ? colMax : colMin;
+      const reach = Math.max(pNode.height / 2 + 30, side * (colEdge - pNode.y) + 2 * V_GAP + groupH / 2);
+      const j = graph.node(familyKey(extra.fid));
+      j.x = pNode.x;
+      j.y = pNode.y + side * reach;
+      // Labels sit beside the dot, away from the children's line.
+      const labelW = (unionEnds?.has(extra.fid) || (showMarriageYears && marriageYears?.has(extra.fid))) ? hasLabelWidth(extra.fid) : 0;
+      const labelX = j.x - dirToChild * (labelW / 2 + 4);
+      if (unionEnds?.has(extra.fid)) { j.labelX = labelX; j.labelY = j.y - 6; }
+      if (showMarriageYears && marriageYears?.has(extra.fid)) { j.marriageX = labelX; j.marriageY = j.y + (unionEnds?.has(extra.fid) ? 9 : -6); }
+      if (extra.spouse) {
+        const sNode = graph.node(personKey(extra.spouse));
+        sNode.x = pNode.x;
+        sNode.y = j.y + side * (30 + sNode.height / 2);
+      }
+      let y = j.y - groupH / 2;
+      extra.children.forEach((child, index) => {
+        const cNode = graph.node(personKey(child));
+        cNode.x = colCenterX(0);
+        cNode.y = y + heights[index] / 2;
+        y += heights[index] + V_GAP;
+      });
+      if (side > 0) colMax = y - V_GAP; else colMin = j.y - groupH / 2;
+    }
+    let minY = Infinity, maxY = -Infinity;
+    for (const key of graph.nodes()) {
+      const n = graph.node(key);
+      if (n.y == null) continue;
+      minY = Math.min(minY, n.y - n.height / 2);
+      maxY = Math.max(maxY, n.y + n.height / 2);
+    }
+    const shift = 20 - minY;
+    if (shift > 0) for (const key of graph.nodes()) {
+      const n = graph.node(key);
+      if (n.y == null) continue;
+      n.y += shift;
+      if (n.labelY != null) n.labelY += shift;
+      if (n.marriageY != null) n.marriageY += shift;
+    }
+    chartHeight = Math.max(chartHeight, maxY + Math.max(0, shift) + 20);
+  }
+
   graph.graph().width = totalWidth + leftPad + rightPad;
-  graph.graph().height = totalHeight + 40;
+  graph.graph().height = chartHeight;
   graph.graph().generations = generations;
   graph.graph().horizontal = true;
 
   // Orthogonal horizontal routes
   for (const edge of graph.edges()) {
     const info = graph.edge(edge), source = graph.node(edge.v), target = graph.node(edge.w);
-    if (info.kind === 'partner') {
+    if (info.kind === 'partner' && extraFids.has(info.familyId)) {
+      const sign = Math.sign(target.y - source.y) || 1;
+      info.points = [{ x: source.x, y: source.y + sign * source.height / 2 }, { x: target.x, y: target.y }];
+    } else if (info.kind === 'partner') {
       const startX = source.x + dirToChild * (source.width / 2);
       const midX = (startX + target.x) / 2;
       info.points = [
