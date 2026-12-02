@@ -531,7 +531,8 @@ export function createPedigreeSvg(
       if (mYear) marriageYears.set(id, pick(`נ׳ ${mYear}`, `m. ${mYear}`));
     }
   }
-  const unionLabel = status => status.map(item => item === 'divorce' ? pick('גירושין', 'divorce') : pick('התאלמנות', 'widowhood')).join(' / ');
+  // Widowhood is shown by its own line style only; divorce keeps its label.
+  const unionLabel = status => status.includes('divorce') ? pick('גירושין', 'divorce') : '';
 
   // A person shown in two or more unions gets each one numbered, so a second
   // marriage is never mistaken for the first (or for a concurrent one).
@@ -566,16 +567,19 @@ export function createPedigreeSvg(
     const inferred = inferredWidowhood(data, id);
     if (inferred) inferredWidowed.set(id, inferred);
   }
-  const endedUnions = new Set([...unionEnds.keys(), ...inferredWidowed.keys()]);
-  // One annotation per family node: union number, then how it ended.
-  const familyNotes = new Map();
+  // How each union ended, as a line style: divorce wins over widowhood.
+  const unionEndStyle = new Map();
+  for (const [id, status] of unionEnds) unionEndStyle.set(id, status.includes('divorce') ? 'divorce' : 'widowhood');
+  for (const id of inferredWidowed.keys()) unionEndStyle.set(id, 'widowhood');
+  const endStyles = new Set(unionEndStyle.values());
+  // One quiet annotation per family node: union number, then divorce if recorded.
+  const familyNotes = new Map(), familyNoteParts = new Map();
   for (const [id] of model.families) {
-    const status = unionEnds.get(id);
-    const parts = [
-      ordinalLabel(unionOrdinals.get(id)),
-      status ? unionLabel(status) : inferredWidowed.has(id) ? pick(`התאלמנות ${inferredWidowed.get(id).year}`, `widowhood ${inferredWidowed.get(id).year}`) : '',
-    ].filter(Boolean);
-    if (parts.length) familyNotes.set(id, parts.join(' · '));
+    const order = ordinalLabel(unionOrdinals.get(id));
+    const ending = unionEnds.has(id) ? unionLabel(unionEnds.get(id)) : '';
+    if (!order && !ending) continue;
+    familyNoteParts.set(id, { order, ending });
+    familyNotes.set(id, [order, ending].filter(Boolean).join(' · '));
   }
   const personKey = id => `p:${id}`;
   const familyKey = id => `f:${id}`;
@@ -776,11 +780,13 @@ export function createPedigreeSvg(
     + (clusters.size ? clusterLegend : '');
   const titleLines = wrapChartText(title, width - 70, 20);
   const sexLegend = pick('מין מתועד: פינות חדות — זכר · עגולות — נקבה · מסגרת מקווקוות — אחר/לא צוין', 'Recorded sex: square corners — male · rounded — female · dashed box — other/unspecified');
-  const inferredLegend = pick('התאלמנות עם שנה: לפי שנת פטירת בן/בת הזוג, שקדמה לנישואין הבאים', 'widowhood with a year: from the partner’s death year, before the next marriage');
-  const unionLegend = unionEnds.size
-    ? pick('קו זוגיות מקווקו: גירושין או התאלמנות מתועדים', 'Dashed partner line: recorded divorce or widowhood') + (inferredWidowed.size ? ` · ${inferredLegend}` : '')
-    : pick(`קו זוגיות מקווקו: ${inferredLegend}`, `Dashed partner line: ${inferredLegend}`);
-  const legendLines = [...wrapChartText(legend, width - 70, 12), ...wrapChartText(sexLegend, width - 70, 12), ...(endedUnions.size ? wrapChartText(unionLegend, width - 70, 12) : [])];
+  // Union-ending legend: a short sample of each line style next to its name.
+  const unionLegendItems = [
+    endStyles.has('divorce') && { style: 'divorce', text: pick('גירושין', 'divorce') },
+    endStyles.has('widowhood') && { style: 'widowhood', text: pick('התאלמנות', 'widowhood') },
+  ].filter(Boolean);
+  const unionLegendTitle = pick('קו זוגיות:', 'Partner line:');
+  const legendLines = [...wrapChartText(legend, width - 70, 12), ...wrapChartText(sexLegend, width - 70, 12), ...(unionLegendItems.length ? [null] : [])];
 
   const basePadX = (width - graph.graph().width - genGuideSideW) / 2;
   const offsetX = genGuideSideW ? (en ? basePadX + genGuideSideW : basePadX) : (width - graph.graph().width) / 2;
@@ -800,9 +806,9 @@ export function createPedigreeSvg(
     const typeName = { adopted: pick('אימוץ', 'adopted'), foster: pick('אומנה', 'foster'), sealing: pick('שיוך', 'sealing') }[type] || type;
     const middle = info.points[Math.floor(info.points.length / 2)];
     const annotation = nonBirth ? label(middle.x + offsetX + 8, middle.y + offsetY - 5, typeName, 'type') : '';
-    const endedUnion = info.kind === 'partner' && endedUnions.has(info.familyId);
+    const endStyle = info.kind === 'partner' ? unionEndStyle.get(info.familyId) : null;
     const identity = info.kind === 'cluster' ? '' : ` data-person-id="${escapeXml(clean(info.personId))}"`;
-    return `<g data-family-id="${escapeXml(clean(info.familyId))}"${identity} data-relation="${info.kind}"><polyline class="line${nonBirth ? ' nonbirth' : ''}${endedUnion ? ' union-ended' : ''}" points="${points}"${info.kind === 'child' ? ' marker-end="url(#child-arrow)"' : ''}/>${annotation}</g>`;
+    return `<g data-family-id="${escapeXml(clean(info.familyId))}"${identity} data-relation="${info.kind}"><polyline class="line${nonBirth ? ' nonbirth' : ''}${endStyle ? ` union-ended union-${endStyle}` : ''}" points="${points}"${info.kind === 'child' ? ' marker-end="url(#child-arrow)"' : ''}/>${annotation}</g>`;
   }).join('');
 
   const avatarClips = [];
@@ -879,7 +885,14 @@ export function createPedigreeSvg(
     const status = familyNotes.get(id);
     const lx = node.labelX ?? node.x;
     const ly = node.labelY ?? (node.y - 10);
-    const annotation = status ? label(lx + offsetX, ly + offsetY, status, 'union-status') : '';
+    const parts = familyNoteParts.get(id);
+    let annotation = '';
+    if (parts && parts.ending) {
+      const order = parts.order ? `<tspan class="union-order">${escapeXml(parts.order)}</tspan> · ` : '';
+      annotation = `<text class="union-status" x="${lx + offsetX}" y="${ly + offsetY}" direction="${direction(status)}">${order}${escapeXml(parts.ending)}</text>`;
+    } else if (parts) {
+      annotation = label(lx + offsetX, ly + offsetY, parts.order, 'union-order');
+    }
     const mYear = marriageYears.get(id);
     const mx = node.marriageX ?? node.x;
     const my = node.marriageY ?? (node.y - (status ? 23 : 10));
@@ -894,10 +907,35 @@ export function createPedigreeSvg(
     return `<g class="gen-guide"><rect class="gen-pill" x="${(gx - 24).toFixed(1)}" y="${(gy - 10).toFixed(1)}" width="48" height="19" rx="9.5"/><text class="gen-label" x="${gx.toFixed(1)}" y="${(gy + 3.5).toFixed(1)}" direction="${en ? 'ltr' : 'rtl'}">${escapeXml(text)}</text></g>`;
   }).join('')}</g>` : '';
 
+  // Legend row of line samples: [title] [sample] name · [sample] name, laid
+  // out in reading order and centred as a whole.
+  const unionLegendMarkup = y => {
+    const charW = 12 * 0.52, sampleW = 30, gap = 6, sep = 18;
+    const items = [{ text: unionLegendTitle }, ...unionLegendItems];
+    const widths = items.map(item => item.text.length * charW + (item.style ? sampleW + gap : 0));
+    const total = widths.reduce((a, b) => a + b, 0) + sep * (items.length - 1);
+    const dir = en ? 1 : -1;
+    let cursor = width / 2 - dir * total / 2;
+    return `<g class="union-legend">${items.map((item, i) => {
+      const w = widths[i];
+      let markup = '';
+      let textStart = cursor;
+      if (item.style) {
+        const x1 = cursor, x2 = cursor + dir * sampleW;
+        markup += `<line class="line union-ended union-${item.style}" x1="${x1.toFixed(1)}" y1="${(y - 4).toFixed(1)}" x2="${x2.toFixed(1)}" y2="${(y - 4).toFixed(1)}"/>`;
+        textStart = x2 + dir * gap;
+      }
+      const textW = item.text.length * charW;
+      markup += `<text class="subtitle" x="${(textStart + dir * textW / 2).toFixed(1)}" y="${y}" direction="${en ? 'ltr' : 'rtl'}">${escapeXml(item.text)}</text>`;
+      cursor += dir * (w + sep);
+      return markup;
+    }).join('')}</g>`;
+  };
+
   // Font data is supplied by the app build and must never be an external URL.
   const validFont = value => typeof value === 'string' && /^data:font\/ttf;base64,[A-Za-z0-9+/=]+$/.test(value);
   const embedded = validFont(fonts.regular) && validFont(fonts.bold);
   const fontCss = embedded ? `@font-face{font-family:AnafimChart;src:url('${fonts.regular}') format('truetype');font-weight:400}@font-face{font-family:AnafimChart;src:url('${fonts.bold}') format('truetype');font-weight:600}` : '';
   const fontMetadata = embedded && fonts.license ? `<metadata>${escapeXml(clean(fonts.license))}</metadata>` : '';
-  return `<svg xmlns="http://www.w3.org/2000/svg" data-layout="${layoutKind}" class="pedigree-svg" width="${page.width}mm" height="${page.height}mm" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeXml(clean(title))}"><defs><marker id="child-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#7a8a6a"/></marker>${avatarClips.join('')}</defs><style>${fontCss}.pedigree-svg .box{fill:#faf8f4;stroke:#5c6b4a;stroke-width:1.5}.pedigree-svg .box[data-sex="M"]{fill:#edf3f8}.pedigree-svg .box[data-sex="F"]{fill:#f8eef4}.pedigree-svg .box[data-sex="other"]{stroke-dasharray:4 2}.pedigree-svg .box.focus{fill:#e8f0e0;stroke:#3d4f2f;stroke-width:2.2}.pedigree-svg .box.spouse-box{stroke-opacity:0.88}.pedigree-svg .avatar-ring{fill:none;stroke:#7a8a6a;stroke-width:1}.pedigree-svg .name,.pedigree-svg .years,.pedigree-svg .place,.pedigree-svg .title,.pedigree-svg .subtitle,.pedigree-svg .type,.pedigree-svg .union-status,.pedigree-svg .marriage-year,.pedigree-svg .gen-label{font-family:AnafimChart,Arial,sans-serif;text-anchor:middle;fill:#1a1a1a}.pedigree-svg .name{font-size:13px;font-weight:600;unicode-bidi:embed}.pedigree-svg .years{font-size:11px;fill:#555;direction:ltr}.pedigree-svg .place{font-size:10px;fill:#555;unicode-bidi:embed}.pedigree-svg .type{font-size:10px;fill:#6e7a5c;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .union-status{font-size:11px;font-weight:600;fill:#37462e;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .marriage-year{font-size:10px;font-weight:500;fill:#5c6b4a;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .gen-pill{fill:#f1f4ed;stroke:#ccd5c4;stroke-width:1}.pedigree-svg .gen-label{font-size:10px;font-weight:600;fill:#4d5c45}.pedigree-svg .title{font-size:20px;font-weight:600;unicode-bidi:embed}.pedigree-svg .subtitle{font-size:12px;fill:#666;unicode-bidi:embed}.pedigree-svg .line{stroke:#7a8a6a;stroke-width:1.5;fill:none}.pedigree-svg .nonbirth{stroke-dasharray:5 3}.pedigree-svg .union-ended{stroke-dasharray:8 3 2 3}.pedigree-svg .ring-outline{fill:#f5f8f0;stroke:#b3c1ac;stroke-width:1;stroke-dasharray:5 4}.pedigree-svg .family-node{fill:#7a8a6a;stroke:#fffef9;stroke-width:1.5}</style>${fontMetadata}<rect width="100%" height="100%" fill="#fffef9"/>${titleLines.map((line, i) => label(width/2, 30 + i*24, line, 'title')).join('')}${label(width/2, 50 + (titleLines.length-1)*24, subtitle, 'subtitle')}${generationGuidesMarkup}${edges}${rings}${boxes}${familyNodes}${legendLines.map((line, i) => label(width/2, height-10-(legendLines.length-1-i)*15, line, 'subtitle')).join('')}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" data-layout="${layoutKind}" class="pedigree-svg" width="${page.width}mm" height="${page.height}mm" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeXml(clean(title))}"><defs><marker id="child-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#7a8a6a"/></marker>${avatarClips.join('')}</defs><style>${fontCss}.pedigree-svg .box{fill:#faf8f4;stroke:#5c6b4a;stroke-width:1.5}.pedigree-svg .box[data-sex="M"]{fill:#edf3f8}.pedigree-svg .box[data-sex="F"]{fill:#f8eef4}.pedigree-svg .box[data-sex="other"]{stroke-dasharray:4 2}.pedigree-svg .box.focus{fill:#e8f0e0;stroke:#3d4f2f;stroke-width:2.2}.pedigree-svg .box.spouse-box{stroke-opacity:0.88}.pedigree-svg .avatar-ring{fill:none;stroke:#7a8a6a;stroke-width:1}.pedigree-svg .name,.pedigree-svg .years,.pedigree-svg .place,.pedigree-svg .title,.pedigree-svg .subtitle,.pedigree-svg .type,.pedigree-svg .union-status,.pedigree-svg .union-order,.pedigree-svg .marriage-year,.pedigree-svg .gen-label{font-family:AnafimChart,Arial,sans-serif;text-anchor:middle;fill:#1a1a1a}.pedigree-svg .name{font-size:13px;font-weight:600;unicode-bidi:embed}.pedigree-svg .years{font-size:11px;fill:#555;direction:ltr}.pedigree-svg .place{font-size:10px;fill:#555;unicode-bidi:embed}.pedigree-svg .type{font-size:10px;fill:#6e7a5c;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .union-status{font-size:11px;font-weight:600;fill:#37462e;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .union-order{font-size:10px;font-weight:400;fill:#7a8a6a;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .marriage-year{font-size:10px;font-weight:500;fill:#5c6b4a;paint-order:stroke;stroke:#fffef9;stroke-width:3px}.pedigree-svg .gen-pill{fill:#f1f4ed;stroke:#ccd5c4;stroke-width:1}.pedigree-svg .gen-label{font-size:10px;font-weight:600;fill:#4d5c45}.pedigree-svg .title{font-size:20px;font-weight:600;unicode-bidi:embed}.pedigree-svg .subtitle{font-size:12px;fill:#666;unicode-bidi:embed}.pedigree-svg .line{stroke:#7a8a6a;stroke-width:1.5;fill:none}.pedigree-svg .nonbirth{stroke-dasharray:5 3}.pedigree-svg .union-ended{stroke-dasharray:8 3 2 3}.pedigree-svg .union-widowhood{stroke-dasharray:0.1 4;stroke-linecap:round;stroke-width:2}.pedigree-svg .ring-outline{fill:#f5f8f0;stroke:#b3c1ac;stroke-width:1;stroke-dasharray:5 4}.pedigree-svg .family-node{fill:#7a8a6a;stroke:#fffef9;stroke-width:1.5}</style>${fontMetadata}<rect width="100%" height="100%" fill="#fffef9"/>${titleLines.map((line, i) => label(width/2, 30 + i*24, line, 'title')).join('')}${label(width/2, 50 + (titleLines.length-1)*24, subtitle, 'subtitle')}${generationGuidesMarkup}${edges}${rings}${boxes}${familyNodes}${legendLines.map((line, i) => line === null ? unionLegendMarkup(height-10-(legendLines.length-1-i)*15) : label(width/2, height-10-(legendLines.length-1-i)*15, line, 'subtitle')).join('')}</svg>`;
 }
