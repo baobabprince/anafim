@@ -594,16 +594,20 @@ test('documented union endings style only the matching partner edges in both cha
     const options = {...opts, mode, generations:3};
     const svg = createPedigreeSvg(data, '@A@', options);
     for (const fid of ['@FD@', '@FW@']) for (const person of fid === '@FD@' ? ['@A@','@B@'] : ['@A@','@C@']) {
-      assert.match(svg, new RegExp(`data-family-id="${fid}" data-person-id="${person}" data-relation="partner"><polyline class="line union-ended"`));
+      assert.match(svg, new RegExp(`data-family-id="${fid}" data-person-id="${person}" data-relation="partner"><polyline class="line union-ended union-${fid === '@FD@' ? 'divorce' : 'widowhood'}"`));
     }
     for (const id of ['@A@','@D@']) assert.match(svg, new RegExp(`data-family-id="@FU@" data-person-id="${id}" data-relation="partner"><polyline class="line"`));
     assert.match(svg, /data-family-id="@FD@" data-person-id="@AD@" data-relation="child"><polyline class="line nonbirth"/);
     assert.doesNotMatch(svg, /class="line nonbirth union-ended"/);
     // Focus has three unions on screen, so each is numbered before its ending.
-    assert.match(svg, />1st marriage · divorce<\/text>/);
-    assert.match(svg, />2nd marriage · widowhood<\/text>/);
+    assert.match(svg, />1st marriage<\/tspan> · divorce<\/text>/);
+    assert.match(svg, />2nd marriage<\/text>/);
     assert.match(svg, />3rd marriage<\/text>/);
-    assert.match(svg, /Dashed partner line: recorded divorce or widowhood/);
+    // Widowhood has its own line style and no text; divorce keeps its own style.
+    assert.doesNotMatch(svg, /class="union-(?:status|order)"[^>]*>[^<]*widowhood/);
+    assert.match(svg, /data-family-id="@FD@" data-person-id="@A@" data-relation="partner"><polyline class="line union-ended union-divorce"/);
+    assert.match(svg, /data-family-id="@FW@" data-person-id="@A@" data-relation="partner"><polyline class="line union-ended union-widowhood"/);
+    assert.match(svg, /class="union-legend">.*union-divorce.*>divorce<.*union-widowhood.*>widowhood</);
     const model = buildPedigreeGraph(data, '@A@', options);
     for (const id of model.people.keys()) assert.equal((svg.match(new RegExp(`class="person" data-person-id="${id}"`, 'g')) || []).length, 1);
     if (mode === 'descendants') {
@@ -613,10 +617,10 @@ test('documented union endings style only the matching partner edges in both cha
     assert.ok(new Resvg(svg).render().width > 0);
   }
   const he = createPedigreeSvg(data, '@A@', {mode:'descendants', lang:'he'});
-  assert.match(he, />נישואין ראשונים · גירושין<\/text>/);
-  assert.match(he, />נישואין שניים · התאלמנות<\/text>/);
+  assert.match(he, />נישואין ראשונים<\/tspan> · גירושין<\/text>/);
+  assert.match(he, />נישואין שניים<\/text>/);
   assert.match(he, />נישואין שלישיים<\/text>/);
-  assert.match(he, /קו זוגיות מקווקו/);
+  assert.match(he, /class="union-legend">.*>קו זוגיות:<.*>גירושין<.*>התאלמנות</);
 });
 
 test('widowhood must be explicitly recorded on the family; deaths and personal status do not suffice', () => {
@@ -633,14 +637,14 @@ test('widowhood must be explicitly recorded on the family; deaths and personal s
 1 MARR
 2 DATE 1900`));
   let svg = createPedigreeSvg(data, '@A@', {...opts, mode:'descendants'});
-  assert.doesNotMatch(svg, /class="line union-ended"|>widowhood<\/text>|Dashed partner line/);
+  assert.doesNotMatch(svg, /<polyline class="line union-ended|class="union-legend"/);
   data.families['@F@'].events.push({type:'EVEN', label:'Widowhood', detail:''});
   svg = createPedigreeSvg(data, '@A@', {...opts, mode:'descendants'});
-  assert.match(svg, />widowhood<\/text>/);
-  assert.equal((svg.match(/class="line union-ended"/g) || []).length, 2);
+  assert.match(svg, /class="union-legend">.*>widowhood</);
+  assert.equal((svg.match(/<polyline class="line union-ended union-widowhood"/g) || []).length, 2);
   data.families['@F@'].events = [{type:'EVEN', label:'Widowhood', detail:'N'}];
   svg = createPedigreeSvg(data, '@A@', {...opts, mode:'descendants'});
-  assert.doesNotMatch(svg, /class="line union-ended"/);
+  assert.doesNotMatch(svg, /<polyline class="line union-ended/);
 });
 
 test('explicit divorce and widowhood are not conflated or inferred from divorce filing', () => {
@@ -654,12 +658,13 @@ test('explicit divorce and widowhood are not conflated or inferred from divorce 
 1 DIV N
 1 DIVF Y`));
   let svg = createPedigreeSvg(data, '@A@', {...opts, mode:'descendants'});
-  assert.doesNotMatch(svg, /class="line union-ended"|>divorce<\/text>/);
+  assert.doesNotMatch(svg, /<polyline class="line union-ended|>divorce<\/text>/);
   data.families['@F@'].events = [{type:'EVEN', label:'Widowed', detail:''}];
   data.families['@F@'].divorce = {type:'DIV', detail:''};
   svg = createPedigreeSvg(data, '@A@', {...opts, mode:'descendants'});
-  assert.match(svg, />divorce \/ widowhood<\/text>/);
-  assert.equal((svg.match(/class="line union-ended"/g) || []).length, 2);
+  // Both recorded: the divorce style and label win.
+  assert.match(svg, /class="union-status"[^>]*>divorce<\/text>/);
+  assert.equal((svg.match(/<polyline class="line union-ended union-divorce"/g) || []).length, 2);
   assert.ok(new Resvg(svg).render().width > 0);
 });
 
@@ -1005,8 +1010,8 @@ test('staggered descendant couples handle multiline places, two marriages, union
     const svg = createPedigreeSvg(data, '@R@', { mode: 'descendants', generations: 3, showPlaces: true, lang, date });
     assert.match(svg, /data-layout="family-tree"/);
     assert.match(svg, /class="branch-ring" data-family-id="@F2B@"/);
-    assert.match(svg, lang === 'he' ? />(?:נישואין ראשונים · )?גירושין<\/text>/ : />(?:1st marriage · )?divorce<\/text>/);
-    assert.match(svg, lang === 'he' ? />(?:נישואין שניים · )?התאלמנות<\/text>/ : />(?:2nd marriage · )?widowhood<\/text>/);
+    assert.match(svg, lang === 'he' ? /גירושין<\/text>/ : /divorce<\/text>/);
+    assert.match(svg, /<polyline class="line union-ended union-widowhood"/);
     // Union labels beside facing gutters must not run into each other.
     const labels = [...svg.matchAll(/<text class="union-status" x="([\d.]+)" y="([\d.]+)"[^>]*>([^<]*)<\/text>/g)]
       .map(m => ({ x: Number(m[1]), y: Number(m[2]), half: m[3].length * 3.2 }));
