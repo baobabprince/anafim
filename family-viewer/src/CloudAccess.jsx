@@ -179,6 +179,7 @@ export default function CloudAccess({
   selectedId,
   onApplySnapshot,
   onClear,
+  onClearUndo,
   onUpload,
   isModalOpen,
   openSignal = 0,
@@ -223,8 +224,8 @@ export default function CloudAccess({
   const previousUserRef = useRef(null);
   const lastOpenSignalRef = useRef(openSignal);
 
-  const propsRef = useRef({ bundle, selectedId, onApplySnapshot, onClear, isModalOpen, onDialogOpen, onToast });
-  propsRef.current = { bundle, selectedId, onApplySnapshot, onClear, isModalOpen, onDialogOpen, onToast };
+  const propsRef = useRef({ bundle, selectedId, onApplySnapshot, onClear, onClearUndo, isModalOpen, onDialogOpen, onToast });
+  propsRef.current = { bundle, selectedId, onApplySnapshot, onClear, onClearUndo, isModalOpen, onDialogOpen, onToast };
   const autoRef = useRef(auto);
   autoRef.current = auto;
   const rememberDeviceRef = useRef(rememberDevice);
@@ -335,13 +336,21 @@ export default function CloudAccess({
     const client = makeCloudClient(config);
     clientRef.current = client;
     let active = true;
+    let sessionUserId = userIdRef.current;
+    const applySession = session => {
+      const nextUser = session?.user || null;
+      const nextUserId = nextUser?.id || null;
+      if (sessionUserId !== nextUserId) propsRef.current.onClearUndo();
+      sessionUserId = nextUserId;
+      setUser(nextUser);
+    };
     const { data } = client.auth.onAuthStateChange((_event, session) => {
-      if (active) setUser(session?.user || null);
+      if (active) applySession(session);
     });
     client.auth.getSession().then(({ data, error }) => {
       if (active) {
         if (error) setError(t('cloud.relogin'));
-        setUser(data.session?.user || null);
+        applySession(data.session);
       }
     });
     return () => {
@@ -825,8 +834,8 @@ export default function CloudAccess({
   const performLogout = () =>
     task(async () => {
       setConfirmAction(null);
-      await clearDeviceVaultState();
       wipe();
+      await clearDeviceVaultState();
       updateHead(null);
       const { error } = await clientRef.current.auth.signOut({ scope: 'local' });
       if (error) {
@@ -870,8 +879,8 @@ export default function CloudAccess({
       setConfirmAction(null);
       await gatewayRef.current.delete(headRef.current.revision_id);
       assertEpoch(stamp);
-      await clearDeviceVaultState();
       wipe();
+      await clearDeviceVaultState();
       updateHead(null);
       setPhase('needs-create');
       setNotice(t('cloud.deletedGoogleRemains'));

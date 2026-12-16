@@ -1110,7 +1110,20 @@ export default function App() {
   const [photoRevision,setPhotoRevision] = useState(0);
   const [history,setHistory] = useState(() => ({ ids:[DEMO_ROOT], cursor:0 }));
   const [view,setView] = useState('family'), [query,setQuery] = useState(''), [modal,setModal] = useState(() => (hasSavedFilesSync() || hasRememberedVaultSync()) ? null : 'upload'), [mobileMenu,setMobileMenu] = useState(false), [parentFamily,setParentFamily] = useState(''), [toast,setToast] = useState(''), [installPrompt,setInstallPrompt] = useState(null);
-  const [undoStack, setUndoStack] = useState([]);
+  const undoStackRef = useRef([]);
+  const undoScopeRef = useRef(0);
+  const [undoScope, setUndoScope] = useState(0);
+  const [canUndo, setCanUndo] = useState(false);
+  const clearUndo = useCallback(() => {
+    // Revoke old callbacks and drop plaintext before React commits the new view.
+    undoStackRef.current.length = 0;
+    setUndoScope(++undoScopeRef.current);
+    setCanUndo(false);
+  }, []);
+  const replaceBundle = useCallback(next => {
+    clearUndo();
+    setBundle(next);
+  }, [clearUndo]);
   const [aiSupported, setAiSupported] = useState(false);
   const [devMode, setDevMode] = useState(false);
   const [cloudOpenSignal, setCloudOpenSignal] = useState(0);
@@ -1152,7 +1165,7 @@ export default function App() {
       try {
         const parsedData = await parseGedcomAsync(activeFile.raw);
         if (cancelled) return;
-        setBundle({
+        replaceBundle({
           id: activeFile.id,
           filename: activeFile.filename,
           raw: activeFile.raw,
@@ -1170,7 +1183,7 @@ export default function App() {
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [replaceBundle]);
 
   useEffect(() => {
     // AI editing is supported across all browsers via Gemini API, window.ai, or local model
@@ -1213,13 +1226,11 @@ export default function App() {
   }, [bundle]);
 
   const handleApplyAiUpdate = useCallback(({ updatedRaw, updates, diff, summary }) => {
+    if (undoScope !== undoScopeRef.current) return;
     try {
       const nextData = parseGedcom(updatedRaw);
-      // Save current state to undo stack
-      setUndoStack(prev => [...prev, {
-        raw: bundle.raw,
-        data: bundle.data
-      }]);
+      undoStackRef.current.push({ raw: bundle.raw, data: bundle.data });
+      setCanUndo(true);
 
       const nextBundle = {
         ...bundle,
@@ -1238,12 +1249,13 @@ export default function App() {
       console.error('Failed to apply GEDCOM update:', err);
       setToast('שגיאה בעדכון ה-GEDCOM: ' + err.message);
     }
-  }, [bundle, refreshSavedFiles]);
+  }, [bundle, undoScope, refreshSavedFiles]);
 
   const handleUndoEdit = useCallback(() => {
-    if (!undoStack.length) return;
-    const previous = undoStack[undoStack.length - 1];
-    setUndoStack(prev => prev.slice(0, -1));
+    if (undoScope !== undoScopeRef.current) return;
+    const previous = undoStackRef.current.pop();
+    if (!previous) return;
+    setCanUndo(undoStackRef.current.length > 0);
 
     const restoredBundle = {
       ...bundle,
@@ -1258,7 +1270,7 @@ export default function App() {
 
     setBundle(restoredBundle);
     setToast('השינויים בוטלו בהצלחה.');
-  }, [bundle, undoStack, refreshSavedFiles]);
+  }, [bundle, undoScope, refreshSavedFiles]);
 
   const person = bundle.data.people[history.ids[history.cursor]] || bundle.data.people[bundle.data.order[0]];
   const demoSurname = bundle.isDemo ? 'משפחת לוין' : bundle.filename.replace(/\.(ged|gedcom|txt)$/i,'').replace(/[_-]/g,' ');
@@ -1325,7 +1337,7 @@ export default function App() {
       setActiveStoredFileId(result.id);
     }
     if (photosSavedError) result.photosSavedError = photosSavedError;
-    setBundle(result); setHistory({ ids:[result.isDemo ? DEMO_ROOT : result.data.order[0]], cursor:0 }); setQuery(''); setParentFamily(''); setView('family'); setModal(null); setMobileMenu(false); forceUnlockBodyScroll(); requestAnimationFrame(() => { forceUnlockBodyScroll(); window.scrollTo(0, 0); });
+    replaceBundle(result); setHistory({ ids:[result.isDemo ? DEMO_ROOT : result.data.order[0]], cursor:0 }); setQuery(''); setParentFamily(''); setView('family'); setModal(null); setMobileMenu(false); forceUnlockBodyScroll(); requestAnimationFrame(() => { forceUnlockBodyScroll(); window.scrollTo(0, 0); });
     setPhotoRevision(revision => revision + 1);
     if (result.photosSavedError) setToast(result.photosSavedError);
     else if (bundleSavedError) setToast(bundleSavedError);
@@ -1470,7 +1482,7 @@ export default function App() {
         clearSharedExport();
       }
     } catch {}
-    const demo=demoBundle();setBundle(demo);setHistory({ids:[DEMO_ROOT],cursor:0});setView('family');setQuery('');setParentFamily('');setModal(null);setMobileMenu(false);forceUnlockBodyScroll();
+    const demo=demoBundle();replaceBundle(demo);setHistory({ids:[DEMO_ROOT],cursor:0});setView('family');setQuery('');setParentFamily('');setModal(null);setMobileMenu(false);forceUnlockBodyScroll();
   };
   const navItems = [{id:'family',icon:Network},{id:'people',icon:UsersRound},{id:'file',icon:FileText}];
   return (
@@ -1525,6 +1537,7 @@ export default function App() {
             selectedId={person.id}
             onApplySnapshot={applyCloudSnapshot}
             onClear={clearCloudView}
+            onClearUndo={clearUndo}
             onUpload={() => { setMobileMenu(false); setModal('upload'); }}
             isModalOpen={!!modal}
             openSignal={cloudOpenSignal}
@@ -1610,7 +1623,7 @@ export default function App() {
               onUndoEdit={handleUndoEdit}
               onSetPersonPhoto={setPersonPhotos}
               onRemovePersonPhoto={removePersonPhoto}
-              canUndo={undoStack.length > 0}
+              canUndo={canUndo}
               aiSupported={aiSupported}
               devMode={devMode}
               setDevMode={setDevMode}
