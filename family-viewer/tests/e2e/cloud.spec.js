@@ -1,7 +1,8 @@
+import { fileURLToPath } from 'node:url';
 import {test,expect} from '@playwright/test';import AxeBuilder from '@axe-core/playwright';
 const URL='https://unit-cloud.invalid',UID='11111111-2222-4333-8444-555555555555',KEY='sb_publishable_testpublicconfiguration';
 const family=name=>`0 HEAD\n1 CHAR UTF-8\n0 @C@ INDI\n1 NAME ${name} /משפחתבדיקה/\n1 SEX F\n1 BIRT\n2 DATE 1 JAN 2000\n0 TRLR`;
-function session(){const exp=Math.floor(Date.now()/1000)+86400;const user={id:UID,aud:'authenticated',role:'authenticated',email:'test@example.test',app_metadata:{provider:'google',providers:['google']},user_metadata:{},created_at:new Date().toISOString()};const token=['e30',Buffer.from(JSON.stringify({sub:UID,aud:'authenticated',role:'authenticated',exp})).toString('base64url'),'signature'].join('.');return {access_token:token,refresh_token:'test-refresh-token',expires_at:exp,expires_in:86400,token_type:'bearer',user};}
+function session(uid=UID){const exp=Math.floor(Date.now()/1000)+86400;const user={id:uid,aud:'authenticated',role:'authenticated',email:'test@example.test',app_metadata:{provider:'google',providers:['google']},user_metadata:{},created_at:new Date().toISOString()};const token=['e30',Buffer.from(JSON.stringify({sub:uid,aud:'authenticated',role:'authenticated',exp})).toString('base64url'),'signature'].join('.');return {access_token:token,refresh_token:'test-refresh-token',expires_at:exp,expires_in:86400,token_type:'bearer',user};}
 async function mockCloud(context,state,authenticated=true){
  await context.addInitScript(({URL,KEY,auth})=>{localStorage.setItem('anafim-cloud-public-config-v1',JSON.stringify({url:URL,key:KEY}));if(auth)localStorage.setItem('anafim-auth-unit-cloud.invalid',JSON.stringify(auth));},{URL,KEY,auth:authenticated?session():null});
  await context.routeWebSocket('wss://unit-cloud.invalid/**',ws=>ws.close());
@@ -65,3 +66,80 @@ test('a real browser PRF creates a vault, requires saved recovery, locks, recove
 test('a passkey without PRF never downgrades to Google ID encryption or uploads data',async({page,context})=>{
  const s=state();await mockCloud(context,s);await virtualPasskey(page,false);await page.goto('http://localhost:5173/');await page.locator('.cloud-entry').click();await page.getByRole('button',{name:'יצירת כספת עם Passkey',exact:true}).click();await expect(page.locator('.cloud-error')).toContainText('PRF');expect(s.head).toBeNull();expect(s.objects.size).toBe(0);
 });
+
+for (const transition of ['lock', 'lock the standalone vault', 'logout', 'switch account', 'replace tree']) {
+  test(`Undo cannot restore the old tree after ${transition}`, async ({ page, context }) => {
+    await mockCloud(context, state());
+    const standalone = transition === 'lock the standalone vault';
+    const entry = 'http://localhost:5173/anafim/' + (standalone ? 'standalone-test.html' : '');
+    if (standalone) {
+      const path = fileURLToPath(new globalThis.URL('../../../anafim.html', import.meta.url));
+      await page.route(entry, route => route.fulfill({ path, contentType: 'text/html; charset=utf-8' }));
+    }
+    await page.goto(entry);
+    const heading = page.locator('.focus-card h2');
+    const demoName = await heading.innerText();
+    // Dismiss the first-run upload prompt; the fixture helper opens it again.
+    await page.getByRole('dialog').getByRole('button', { name: 'סגירה', exact: true }).click();
+    await importFamily(page, 'PrivateOriginal');
+
+    const mobile = await page.locator('.mobile-bottom-nav').isVisible();
+    const openCloud = async () => {
+      if (mobile && standalone) {
+        await page.getByRole('button', { name: 'פתיחת תפריט', exact: true }).click();
+      }
+      await page.locator(mobile && !standalone ? '.topbar-cloud-btn' : '.cloud-entry').click();
+    };
+    const dialog = page.getByRole('dialog');
+    if (transition !== 'replace tree') {
+      await openCloud();
+      const password = 'synthetic-test-vault-password';
+      await dialog.getByLabel('סיסמת כספת', { exact: true }).fill(password);
+      await dialog.getByLabel('אימות סיסמה', { exact: true }).fill(password);
+      await dialog.getByRole('button', { name: 'המשך למפתח השחזור' }).click();
+      await dialog.getByRole('checkbox', { name: 'שמרתי את מפתח השחזור במקום בטוח' }).check();
+      await dialog.getByRole('button', { name: 'אישור והפעלת סנכרון מוצפן' }).click();
+      await expect(dialog.getByRole('button', { name: 'נעילה', exact: true })).toBeEnabled();
+      await dialog.getByRole('button', { name: 'סגירה', exact: true }).click();
+    }
+
+    const undo = page.locator('.fx-inspector-undo-btn');
+    const editName = async name => {
+      await page.locator('.fx-inspector-edit-btn').click();
+      await page.getByRole('tab', { name: /^עריכה ידנית/ }).click();
+      await dialog.getByLabel('שם פרטי', { exact: true }).fill(name);
+      await dialog.getByRole('button', { name: 'שמירת שינויים' }).click();
+      await expect(heading).toContainText(name);
+    };
+
+    await editName('PrivateEdited');
+    await undo.click();
+    await expect(heading).toContainText('PrivateOriginal');
+    await editName('PrivateEditedAgain');
+    await expect(undo).toBeVisible();
+
+    if (transition === 'replace tree') {
+      await importFamily(page, 'DifferentTree');
+    } else if (transition === 'switch account') {
+      const next = session('22222222-3333-4444-8555-666666666666');
+      await page.evaluate(nextSession => {
+        const channel = new BroadcastChannel('anafim-auth-unit-cloud.invalid');
+        channel.postMessage({ event: 'SIGNED_IN', session: nextSession });
+        channel.close();
+      }, next);
+      await expect(heading).toHaveText(demoName);
+    } else {
+      await openCloud();
+      if (transition === 'lock' || standalone) {
+        await dialog.getByRole('button', { name: 'נעילה', exact: true }).click();
+      } else {
+        await dialog.locator('.cloud-account-logout').click();
+        await dialog.getByRole('alertdialog').getByRole('button', { name: 'התנתקות', exact: true }).click();
+        await expect(dialog.getByRole('button', { name: 'המשך עם Google' })).toBeVisible();
+      }
+      await dialog.getByRole('button', { name: 'סגירה', exact: true }).click();
+      await expect(heading).toHaveText(demoName);
+    }
+    await expect(undo).toHaveCount(0);
+  });
+}
