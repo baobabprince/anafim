@@ -334,6 +334,33 @@ test('children: single parent, couple reuse, targetFamilyId, otherParentId, othe
   assert.deepEqual(getRelations(dRev, '@I1@').children.map(c => c.otherParent), ['תמר', 'תמר']);
 });
 
+test('family edits reuse family-only links across adjacent records and preserve neighboring records', () => {
+  const source = '0 @S1@ SOUR\r\n1 TITL Family register';
+  const raw = wrap([
+    '0 @I1@ INDI',
+    '1 NAME Alex /Example/',
+    '1 SEX M',
+    '0 @F1@ FAM',
+    '0 @F2@ fam',
+    '1 HUSB @I1@',
+    source,
+  ].join('\n')).replace(/\r?\n/g, '\r\n');
+
+  const report = applyPersonUpdatesWithReport(raw, '@I1@', {
+    relatives: [{ relation: 'child', givenName: 'Sam' }],
+    familyEvents: [{ tag: 'MARR', date: '2000' }],
+  });
+
+  assert.deepEqual(report.createdFamilies, []);
+  assert.deepEqual(report.updatedFamilies, ['@F2@']);
+  assert.match(report.raw, /0 @F1@ FAM\r\n0 @F2@ fam\r\n/);
+  assert.ok(report.raw.includes(source));
+  assert.doesNotMatch(report.raw, /(?<!\r)\n/);
+  const family = parseGedcom(report.raw).families['@F2@'];
+  assert.deepEqual(family.children, report.createdPeople);
+  assert.equal(family.marriage.date, '2000');
+});
+
 test('children: link existing person as child', () => {
   const twoPeople = wrap(`0 @I1@ INDI
 1 NAME משה /לוי/
