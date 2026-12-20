@@ -122,6 +122,19 @@ test('GEDCOM AI editor blocks tag/record injection across relatives, events, att
   assert.equal(parsed.stats.people, 2);
 });
 
+test('family event proposals reject the reserved partner membership tag', () => {
+  const event = { tag: ' _part ', detail: 'Partner', date: '2000' };
+  for (const updates of [
+    { familyEvents: [event] },
+    { relatives: [{ relation: 'spouse', givenName: 'Alex', familyEvents: [event] }] },
+  ]) {
+    const result = validatePersonUpdates(updates, {});
+    assert.equal(result.valid, false);
+    assert.equal(result.sanitized, null);
+    assert.ok(result.errors.some(error => error.includes('familyEvents') && error.includes('_part')));
+  }
+});
+
 test('sanitizeGedcomInline strips control characters and newlines', () => {
   assert.equal(sanitizeGedcomInline('  א\u0000ב\r\nג\tד  '), 'אב ג ד');
 });
