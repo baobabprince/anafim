@@ -1,5 +1,5 @@
 /* Anafim offline-first PWA Service Worker (network-first HTML, cache-first hashed assets). */
-const CACHE_NAME = 'anafim-shell-v1';
+const CACHE_NAME = 'anafim-shell-v2';
 const BASE_PATH = self.location.pathname.replace(/sw\.js$/, '');
 
 self.addEventListener('install', event => {
