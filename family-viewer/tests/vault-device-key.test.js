@@ -10,6 +10,7 @@ import {
   loadDeviceVaultCache,
   loadAnyDeviceVaultForUser,
   clearDeviceVaultState,
+  revokeDeviceVaultSession,
 } from '../src/vault-device-key.js';
 
 function makeMemoryLocalStorage() {
@@ -24,19 +25,6 @@ function makeMemoryLocalStorage() {
 
 function makeFakeIndexedDB() {
   const stores = new Map();
-  const makeReq = exec => {
-    const req = { result: undefined, error: null, onsuccess: null, onerror: null };
-    queueMicrotask(() => {
-      try {
-        req.result = exec();
-        req.onsuccess?.();
-      } catch (err) {
-        req.error = err;
-        req.onerror?.();
-      }
-    });
-    return req;
-  };
   return {
     open(_name, _version) {
       const req = { result: null, error: null, onupgradeneeded: null, onsuccess: null, onerror: null };
@@ -46,44 +34,29 @@ function makeFakeIndexedDB() {
           stores.set(name, new Map());
         },
         close() {},
-        transaction(storeName) {
-          const map = stores.get(storeName);
+        transaction() {
+          let pending = 0;
           const tx = { oncomplete: null, onerror: null, onabort: null };
-          const finish = () => queueMicrotask(() => tx.oncomplete?.());
-          tx.objectStore = () => ({
-            put: rec => {
-              const r = makeReq(() => {
-                map.set(rec.id, rec);
-                return rec.id;
-              });
-              finish();
-              return r;
-            },
-            get: id => {
-              const r = makeReq(() => map.get(id));
-              finish();
-              return r;
-            },
-            getAll: () => {
-              const r = makeReq(() => [...map.values()]);
-              finish();
-              return r;
-            },
-            delete: id => {
-              const r = makeReq(() => {
-                map.delete(id);
-              });
-              finish();
-              return r;
-            },
-            clear: () => {
-              const r = makeReq(() => {
-                map.clear();
-              });
-              finish();
-              return r;
-            },
-          });
+          const makeReq = exec => {
+            const req = { result: undefined, onsuccess: null };
+            pending++;
+            queueMicrotask(() => {
+              req.result = exec();
+              req.onsuccess?.();
+              if (--pending === 0) tx.oncomplete?.();
+            });
+            return req;
+          };
+          tx.objectStore = name => {
+            const map = stores.get(name);
+            return {
+              put: rec => makeReq(() => map.set(rec.id, rec)),
+              get: id => makeReq(() => map.get(id)),
+              getAll: () => makeReq(() => [...map.values()]),
+              delete: id => makeReq(() => map.delete(id)),
+              clear: () => makeReq(() => map.clear()),
+            };
+          };
           return tx;
         },
       };
@@ -97,7 +70,7 @@ function makeFakeIndexedDB() {
   };
 }
 
-test('vault device persistence stores CryptoKey and encrypted cache in IndexedDB and wipes cleanly on lock', async () => {
+test('vault device persistence stores CryptoKey and encrypted cache in IndexedDB and rejects writes from a logged-out session', async () => {
   const prevStorage = globalThis.localStorage;
   const prevIdb = globalThis.indexedDB;
   const ls = makeMemoryLocalStorage();
@@ -132,14 +105,16 @@ test('vault device persistence stores CryptoKey and encrypted cache in IndexedDB
       selectedId: '@I1@',
     };
 
-    const savedKey = await saveDeviceVaultKey(userId, vaultId, key);
+    const sessionId = 'aaaaaaaa-1111-4222-8333-123456789012';
+    assert.equal(await saveDeviceVaultKey(userId, vaultId, key), false);
+    const savedKey = await saveDeviceVaultKey(userId, vaultId, key, sessionId);
     assert.equal(savedKey, true);
     assert.equal(hasRememberedVaultSync(), true);
 
     const restoredKey = await loadDeviceVaultKey(userId, vaultId);
     assert.equal(restoredKey, key);
 
-    const savedCache = await saveDeviceVaultCache(userId, head, payload, key);
+    const savedCache = await saveDeviceVaultCache(userId, head, payload, key, sessionId);
     assert.equal(savedCache, true);
 
     const restoredCache = await loadDeviceVaultCache(userId, vaultId, restoredKey);
@@ -159,6 +134,22 @@ test('vault device persistence stores CryptoKey and encrypted cache in IndexedDB
     assert.equal(hasRememberedVaultSync(), false);
     assert.equal(await loadDeviceVaultKey(userId, vaultId), null);
     assert.equal(await loadAnyDeviceVaultForUser(userId), null);
+
+    // A separate tab can still have the key, payload, and original auth session
+    // when logout clears storage. Neither write should restore anything.
+    assert.equal(await saveDeviceVaultKey(userId, vaultId, key, sessionId), true);
+    assert.equal(await saveDeviceVaultCache(userId, head, payload, key, sessionId), true);
+    await revokeDeviceVaultSession(sessionId);
+    assert.equal(await saveDeviceVaultKey(userId, vaultId, key, sessionId), false);
+    assert.equal(await saveDeviceVaultCache(userId, head, payload, key, sessionId), false);
+    assert.equal(hasRememberedVaultSync(), false);
+    assert.equal(await loadDeviceVaultKey(userId, vaultId), null);
+    assert.equal(await loadDeviceVaultCache(userId, vaultId, key), null);
+
+    const newSessionId = 'bbbbbbbb-1111-4222-8333-123456789012';
+    assert.equal(await saveDeviceVaultKey(userId, vaultId, key, newSessionId), true);
+    assert.equal(await saveDeviceVaultCache(userId, head, payload, key, newSessionId), true);
+    assert.deepEqual((await loadAnyDeviceVaultForUser(userId)).payload, payload);
   } finally {
     Object.defineProperty(globalThis, 'localStorage', { value: prevStorage, configurable: true });
     Object.defineProperty(globalThis, 'indexedDB', { value: prevIdb, configurable: true });

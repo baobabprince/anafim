@@ -217,6 +217,7 @@ export default {
   'cloud.optionalHint': 'אופציונלי. שומר עותק מוצפן בענן — רק אתם יכולים לפתוח.',
   'cloud.saveRecovery': 'אשרו ששמרתם את מפתח השחזור במקום בטוח לפני ההמשך.',
   'cloud.workingSecure': 'מבצעים את הפעולה באופן מאובטח…',
+  'cloud.deviceCleanupFailed': 'הדפדפן לא הצליח להסיר את הכספת השמורה. יש לנקות את נתוני האתר במכשיר הזה.',
   'cloud.lockPartialLogout': 'המפתח ננעל. ניתוק ההתחברות לא הושלם; נסו שוב כשיש חיבור.',
   'cloud.cancelled': 'הפעולה בוטלה.',
   'cloud.syncUnavailable': 'סנכרון לא זמין',
