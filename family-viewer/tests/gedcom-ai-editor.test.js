@@ -16,6 +16,8 @@ import {
   removeGeminiApiKey,
   isGeminiAvailable,
   getActiveAiProvider,
+  markAiConfigured,
+  setPreferredCloudProvider,
   promptGemini
 } from '../src/ai-service.js';
 import { parseGedcom } from '../src/gedcom.js';
@@ -478,6 +480,56 @@ test('analyzePersonTextWithAi prioritizes Gemini API when key is configured', as
     globalThis.fetch = originalFetch;
     delete store.anafim_gemini_api_key;
   }
+});
+
+test('local editing stays local with saved cloud keys, including on local failure', async (t) => {
+  const storage = new Map([
+    ['anafim_gemini_api_key', 'AIzaTestKey'],
+    ['anafim_openrouter_api_key', 'sk-or-v1-test-key'],
+  ]);
+  const requests = [];
+  const localPrompts = [];
+  const localAi = {
+    prompt: async (prompt) => {
+      localPrompts.push(prompt);
+      return '{"occupation":"carpenter"}';
+    },
+  };
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    requests.push(url);
+    throw new Error('Unexpected network request');
+  });
+  const previousWindow = globalThis.window;
+  globalThis.window = {
+    location: { hostname: 'baobabprince.github.io' },
+    localStorage: {
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+    },
+    ai: localAi,
+  };
+  t.after(() => { globalThis.window = previousWindow; });
+
+  const person = { id: '@I1@', name: 'Sample Person' };
+  const edit = 'Worked as a carpenter';
+  for (const cloud of ['openrouter', 'gemini']) {
+    setPreferredCloudProvider(cloud);
+    markAiConfigured('cloud');
+    assert.equal((await getActiveAiProvider()).id, cloud);
+    markAiConfigured('local');
+
+    assert.equal((await getActiveAiProvider()).id, 'window.ai');
+    const result = await analyzePersonTextWithAi(person, edit);
+    assert.equal(result.provider, 'window.ai');
+    assert.equal(result.sanitized.occupation, 'carpenter');
+    await assert.rejects(analyzePersonTextWithAi(person, edit, { provider: cloud }), /מקומי/);
+  }
+
+  localAi.prompt = async () => { throw new Error('Local model failed'); };
+  await assert.rejects(analyzePersonTextWithAi(person, edit), /Local model failed/);
+  assert.equal(localPrompts.length, 2);
+  assert.ok(localPrompts.every((prompt) => prompt.includes(person.name) && prompt.includes(edit)));
+  assert.deepEqual(requests, []);
 });
 
 test('cleanAiUpdates drops empty values and unknown keys but keeps real data', async () => {
