@@ -2,6 +2,16 @@
 // rasterization and safe raster thumbnail conversion for embedded chart avatars.
 
 const SAFE_RASTER_DATA_URL = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const MAX_THUMBNAIL_SIDE = 192;
+// Leave room for a base64 PNG if the browser falls back from JPEG.
+const MAX_CHART_PHOTO_BYTES = 256 * 1024;
+export const CHART_PHOTO_BUDGET_BYTES = 4 * 1024 * 1024;
+
+export function isChartPhotoDataUrl(value) {
+  // The allowlist is ASCII, so a validated URL uses one byte per character in SVG.
+  return typeof value === 'string' && value.length <= MAX_CHART_PHOTO_BYTES
+    && SAFE_RASTER_DATA_URL.test(value);
+}
 
 /**
  * Render an SVG string onto an offscreen canvas.
@@ -170,12 +180,12 @@ export async function exportChartToPdf(charts, { filename = 'anafim-pedigree.pdf
 }
 
 /**
- * Convert a stored Blob or data URL into a validated, downscaled raster data URL
- * safe for embedding inside standalone exported SVGs.
+ * Downscale a stored Blob, or accept a bounded pre-encoded raster data URL.
+ * Unreadable photos are omitted from standalone SVGs.
  */
 export async function photoToSafeDataUrl(photo, maxSize = 128) {
   if (!photo) return '';
-  if (typeof photo === 'string') return SAFE_RASTER_DATA_URL.test(photo) ? photo : '';
+  if (typeof photo === 'string') return isChartPhotoDataUrl(photo) ? photo : '';
   if (typeof Blob !== 'undefined' && !(photo instanceof Blob)) return '';
   if (typeof document === 'undefined') return '';
 
@@ -190,7 +200,7 @@ export async function photoToSafeDataUrl(photo, maxSize = 128) {
     const sw = img.naturalWidth || img.width;
     const sh = img.naturalHeight || img.height;
     if (sw > 0 && sh > 0) {
-      const side = Math.min(maxSize, Math.max(sw, sh));
+      const side = Math.min(MAX_THUMBNAIL_SIDE, maxSize, Math.max(sw, sh));
       const crop = Math.min(sw, sh);
       const sx = (sw - crop) / 2;
       const sy = (sh - crop) / 2;
@@ -201,22 +211,14 @@ export async function photoToSafeDataUrl(photo, maxSize = 128) {
       if (ctx) {
         ctx.drawImage(img, sx, sy, crop, crop, 0, 0, side, side);
         const jpeg = canvas.toDataURL('image/jpeg', 0.85);
-        if (SAFE_RASTER_DATA_URL.test(jpeg)) return jpeg;
+        if (isChartPhotoDataUrl(jpeg)) return jpeg;
       }
     }
   } catch {
-    // Fall back to FileReader below.
+    // A decode or encode failure must never embed the original Blob.
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
 
-  return new Promise(resolve => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      resolve(SAFE_RASTER_DATA_URL.test(result) ? result : '');
-    };
-    reader.onerror = () => resolve('');
-    reader.readAsDataURL(photo);
-  });
+  return '';
 }
