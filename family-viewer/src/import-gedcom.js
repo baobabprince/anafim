@@ -1,4 +1,4 @@
-import { decodeGedcom, parseGedcomAsync } from './gedcom.js';
+import { decodeGedcom, GEDCOM_EXPANSION_LIMIT, parseGedcomAsync } from './gedcom.js';
 
 export const MAX_FILE_BYTES = 30 * 1024 * 1024;
 
@@ -136,7 +136,12 @@ function tryWorker(buffer, {
         else if (result.type === 'success' && result.data?.order?.length) finish(resolve, {
           data: result.data, raw: result.raw, encoding: result.encoding, encodingInfo:result.encodingInfo, importMethod: 'background',
         });
-        else if (result.type === 'error') finish(reject, new Error(result.error || 'WORKER_PARSE_FAILED'));
+        else if (result.type === 'error') {
+          const message = result.error || 'WORKER_PARSE_FAILED';
+          finish(reject, result.code === GEDCOM_EXPANSION_LIMIT
+            ? new GedcomImportError(message, GEDCOM_EXPANSION_LIMIT)
+            : new Error(message));
+        }
       };
       armTimer(workerStartupTimeoutMs);
       // Keep the original bytes intact: transferring this buffer used to make a
@@ -170,6 +175,7 @@ export async function importGedcomFile(file, {
       return result;
     } catch (error) {
       if (error.name === 'AbortError' || signal?.aborted) throw abortError();
+      if (error.code === GEDCOM_EXPANSION_LIMIT) throw error;
       // CSP, sandboxed previews, file://, unavailable Worker APIs, crashed and
       // unresponsive workers are environmental errors, not invalid GEDCOM files.
       onPhase('compatibility');

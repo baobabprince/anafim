@@ -8,6 +8,6 @@ self.onmessage = event => {
     if(decoded.warnings.length)data.warnings.push(...decoded.warnings);
     self.postMessage({ type: 'success', data, raw: decoded.text, encoding: decoded.encoding, encodingInfo:decoded.encodingInfo });
   } catch (error) {
-    self.postMessage({ type: 'error', error: error.message || 'לא הצלחנו לקרוא את הקובץ. נסו קובץ GEDCOM אחר.' });
+    self.postMessage({ type: 'error', code: error.code, error: error.message || 'לא הצלחנו לקרוא את הקובץ. נסו קובץ GEDCOM אחר.' });
   }
 };
