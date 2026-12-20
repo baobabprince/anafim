@@ -305,7 +305,7 @@ Your task is to analyze user-provided free-text (which may be in Hebrew, English
 CRITICAL RULES:
 1. Update the focal person's own details AND extract any newly mentioned relatives into "relatives" and marriage/divorce/family events into "familyEvents".
 2. Output MUST be ONLY a single valid JSON object, with NO surrounding explanation, NO markdown formatting.
-3. ONLY include fields that are NEW or CHANGED by the user's text. NEVER repeat unchanged fields from Current person data (do NOT echo givenName, surname, or sex unless explicitly asked to change them). Never duplicate relatives already listed in Current immediate family in tree unless linking them explicitly with existingPersonId or adding new facts.
+3. ONLY include fields that are NEW or CHANGED by the user's text. NEVER repeat unchanged fields from Current person data (do NOT echo givenName, surname, or sex unless explicitly asked to change them). Never duplicate relatives already listed in Current immediate family in tree. Use existingPersonId to link an existing person. A relative link does not edit that person's own details; those changes require editing that person directly.
 4. NEVER copy the user's sentence into "description" (which is ONLY for physical appearance like height or eye color) and do NOT duplicate structured facts into "notes".
 5. Dates should be standardized GEDCOM dates (e.g., "15 MAY 1920", "1985", "OCT 1944", "ABT 1930"). If Hebrew calendar conversions are listed below, use those exact Gregorian dates.
 6. Allowed JSON fields (ONLY include fields explicitly stated in the user's text):
