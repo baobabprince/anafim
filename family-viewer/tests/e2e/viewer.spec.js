@@ -72,27 +72,46 @@ test('search by name, keyboard selection and searchable directory work', async (
   await expect(page.locator('.directory-person').first()).toContainText('רבקה לוין');
 });
 
-test('real file import, local persistence and deletion work', async ({page}, testInfo) => {
-  const errors = []; page.on('pageerror',e=>errors.push(e.message));
-  const requests = []; page.on('request',r=>{if(r.method() === 'POST')requests.push(r.url());});
-  await openUpload(page,testInfo.project.name === 'mobile');
-  await chooseFile(page);
-  await page.getByRole('checkbox').check();
-  await page.getByRole('button',{name:'פתיחת האילן שלי',exact:true}).click();
-  await expect(page.getByRole('dialog')).not.toBeVisible();
-  await expect(page.locator('.focus-card h2')).toHaveText('דנה ישראלי');
-  await expect(page.locator('.parent-card')).toHaveCount(2);
-  await expect(page.locator('.details-card')).toContainText('5 בינואר 1990');
-  await expect(page.locator('.details-card')).toContainText('סיפור משפחתי מיוחד');
-  await page.reload();
-  await expect(page.locator('.focus-card h2')).toHaveText('דנה ישראלי');
-  await page.locator('.demo-badge').click();
-  await expect(page.locator('.file-main-card')).toContainText('משפחת-ישראלי.ged');
-  await page.getByRole('button',{name:'מחיקת העותק השמור מהמכשיר',exact:true}).click();
-  expect(await page.evaluate(()=>localStorage.getItem('anafim-gedcom-v1'))).toBeNull();
-  await page.reload(); await expect(page.locator('.focus-card h2')).toHaveText('תמר לוין');
-  expect(errors).toEqual([]); expect(requests).toEqual([]);
-});
+const sharedKey = 'baobab:shared:export:v1';
+for (const standalone of [false, true]) {
+  test(`saved tree deletion removes its ${standalone ? 'legacy standalone' : 'identified'} shared export`, async ({page}) => {
+    if (standalone) {
+      const html = await fs.readFile(new URL('../../../anafim.html', import.meta.url), 'utf8');
+      await page.route('**/anafim/standalone-test.html', route => route.fulfill({contentType:'text/html',body:html}));
+      await page.goto('/anafim/standalone-test.html');
+    }
+    const errors = []; page.on('pageerror',e=>errors.push(e.message));
+    const requests = []; page.on('request',r=>{if(r.method() === 'POST')requests.push(r.url());});
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await chooseFile(page);
+    await page.getByRole('checkbox').check();
+    await page.getByRole('button',{name:'פתיחת האילן שלי',exact:true}).click();
+    await expect(page.getByRole('dialog')).not.toBeVisible();
+    await expect(page.locator('.focus-card h2')).toHaveText('דנה ישראלי');
+    await expect(page.locator('.parent-card')).toHaveCount(2);
+    await expect(page.locator('.details-card')).toContainText('5 בינואר 1990');
+    await expect(page.locator('.details-card')).toContainText('סיפור משפחתי מיוחד');
+    const shared = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), sharedKey);
+    expect(shared).toMatchObject({source:'anafim', filename:'משפחת-ישראלי.ged', gedcom:expect.stringContaining('סיפור משפחתי מיוחד')});
+    expect(shared.bundleId).toBe(await page.evaluate(() => localStorage.getItem('anafim-active-file-id-v1')));
+    if (standalone) {
+      delete shared.bundleId;
+      await page.evaluate(([key, data]) => localStorage.setItem(key, JSON.stringify(data)), [sharedKey, shared]);
+    }
+    await page.reload();
+    await expect(page.locator('.focus-card h2')).toHaveText('דנה ישראלי');
+    await page.locator('.demo-badge').click();
+    await expect(page.locator('.file-main-card')).toContainText('משפחת-ישראלי.ged');
+    await page.getByRole('button',{name:'מחיקת קובץ',exact:true}).click();
+    await expect(page.locator('.demo-badge')).toContainText('מציגים משפחה לדוגמה');
+    expect(await page.evaluate(key => localStorage.getItem(key), sharedKey)).toBeNull();
+    await page.reload();
+    await expect(page.locator('.demo-badge')).toContainText('מציגים משפחה לדוגמה');
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(page.locator('.upload-shared')).toHaveCount(0);
+    expect(errors).toEqual([]); expect(requests).toEqual([]);
+  });
+}
 
 test('linked GEDCOM photos and manually added portraits persist locally', async ({page},testInfo) => {
   await openUpload(page,testInfo.project.name === 'mobile');
