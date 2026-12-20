@@ -366,7 +366,11 @@ export function EditPersonAiModal({
   };
 
   const completeAiConfiguration = (cfgMode, message) => {
-    markAiConfigured(cfgMode);
+    if (!markAiConfigured(cfgMode) && cfgMode === 'local') {
+      setConfigNotice('לא ניתן לשמור את בחירת ה-AI המקומי בדפדפן זה.');
+      return;
+    }
+    refreshProvider();
     setAiConfigured(true);
     setShowKeyInput(false);
     setConfigNotice(message || 'AI הוגדר כברירת מחדל — ההגדרות הוסתרו וניתנות לעריכה דרך כפתור ״הגדרות AI״.');
@@ -376,7 +380,6 @@ export function EditPersonAiModal({
     setGeminiApiKey(apiKey);
     if (apiKey.trim()) {
       setPreferredCloudProvider('gemini');
-      refreshProvider();
       completeAiConfiguration('cloud', 'מפתח Gemini נשמר — מעתה עריכת AI תיפתח כברירת מחדל וההגדרות יוסתרו.');
       setKeyStatus({ type: 'success', message: 'מפתח Gemini נשמר בהצלחה במכשיר זה.' });
     } else {
@@ -414,7 +417,6 @@ export function EditPersonAiModal({
       if (res.ok) {
         setGeminiApiKey(apiKey);
         setPreferredCloudProvider('gemini');
-        refreshProvider();
         completeAiConfiguration('cloud', '✓ מפתח Gemini אומת ונשמר כברירת מחדל.');
         setKeyStatus({ type: 'success', message: '✓ מפתח Gemini תקין ומוכן לשימוש!' });
       } else {
@@ -432,7 +434,6 @@ export function EditPersonAiModal({
     saveOpenRouterModel(openRouterModel);
     if (openRouterKey.trim()) {
       setPreferredCloudProvider('openrouter');
-      refreshProvider();
       completeAiConfiguration('cloud', 'מפתח OpenRouter נשמר — מעתה עריכת AI תיפתח כברירת מחדל וההגדרות יוסתרו.');
       setKeyStatus({ type: 'success', message: 'מפתח OpenRouter והמודל נשמרו בהצלחה במכשיר זה.' });
     } else {
@@ -471,7 +472,6 @@ export function EditPersonAiModal({
         setOpenRouterApiKey(openRouterKey);
         saveOpenRouterModel(openRouterModel);
         setPreferredCloudProvider('openrouter');
-        refreshProvider();
         completeAiConfiguration('cloud', '✓ מפתח OpenRouter אומת ונשמר כברירת מחדל.');
         setKeyStatus({ type: 'success', message: '✓ מפתח OpenRouter תקין ומוכן לשימוש!' });
       } else {

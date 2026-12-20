@@ -70,14 +70,17 @@ export function hasConfiguredAi() {
 export function markAiConfigured(mode = 'cloud') {
   try {
     const storage = getStorage();
-    if (!storage) return;
+    if (!storage) return false;
     if (!mode) {
       storage.removeItem(AI_CONFIGURED_KEY);
-      return;
+      return true;
     }
     const val = mode === true ? '1' : String(mode).trim();
     storage.setItem(AI_CONFIGURED_KEY, val || '1');
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function clearAiConfiguration() {
@@ -116,7 +119,22 @@ export function setPreferredCloudProvider(providerId) {
   } catch {}
 }
 
-function resolveConfiguredCloudProvider() {
+function resolveCloudProvider(requestedProvider) {
+  // The saved local choice also applies to installations with older saved keys.
+  try {
+    const storage = getStorage();
+    if (!storage || (storage.getItem(AI_CONFIGURED_KEY) || '').trim() === 'local') {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  if (requestedProvider) {
+    return requestedProvider === 'openrouter' || requestedProvider === 'gemini'
+      ? requestedProvider
+      : null;
+  }
+
   const hasOpenRouter = isOpenRouterAvailable();
   const hasGemini = isGeminiAvailable();
   if (hasOpenRouter && hasGemini) {
@@ -184,9 +202,8 @@ export async function getActiveAiProvider() {
     };
   }
 
-  const cloudProvider = resolveConfiguredCloudProvider();
   const hasWindowAi = await isWindowAiAvailable();
-  await isLocalAiAvailable();
+  const cloudProvider = resolveCloudProvider();
 
   if (cloudProvider === 'openrouter') {
     return {
@@ -369,21 +386,27 @@ export async function analyzePersonTextWithAi(
   let usedProvider = provider || null;
 
   try {
-    const cloudProvider = resolveConfiguredCloudProvider();
+    // Check the saved mode after the async Ollama probe, before sending any cloud request.
+    const useOllama = provider === 'ollama' || (!provider && (await isOllamaAvailable()));
+    const cloudProvider = useOllama ? null : resolveCloudProvider(provider);
+    if ((provider === 'openrouter' || provider === 'gemini') && !cloudProvider) {
+      throw new Error('עיבוד בענן אינו זמין. בדוק את בחירת העיבוד המקומי בהגדרות AI.');
+    }
+
     // 0. Ollama on this machine — preferred whenever it is running
-    if (provider === 'ollama' || (!provider && (await isOllamaAvailable()))) {
+    if (useOllama) {
       usedProvider = 'ollama';
       console.log('[AI Editor] Using local Ollama');
       rawResponse = await promptOllama(prompt);
     }
     // 1. Explicit or configured OpenRouter API
-    else if (provider === 'openrouter' || (!provider && cloudProvider === 'openrouter')) {
+    else if (cloudProvider === 'openrouter') {
       usedProvider = 'openrouter';
       console.log('[AI Editor] Using OpenRouter API provider');
       rawResponse = await promptOpenRouter(prompt);
     }
     // 2. Explicit or configured Gemini API
-    else if (provider === 'gemini' || (!provider && cloudProvider === 'gemini')) {
+    else if (cloudProvider === 'gemini') {
       usedProvider = 'gemini';
       console.log('[AI Editor] Using Gemini API provider');
       rawResponse = await promptGemini(prompt);
