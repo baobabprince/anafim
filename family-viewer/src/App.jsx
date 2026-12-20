@@ -1461,7 +1461,7 @@ export default function App() {
         setBundle(b => ({...b, remembered: false}));
         setToast('העותק השמור נמחק מהמכשיר. האילן פתוח עד סגירת העמוד.');
       }
-    } catch (error) { console.error('Failed to remove saved family photos:', error); setToast(`לא ניתן למחוק את הקובץ או את תמונותיו מהמכשיר. ${error.message}`); }
+    } catch (error) { console.error('Failed to remove saved family file or photos:', error); setToast(`לא ניתן למחוק את הקובץ או את תמונותיו מהמכשיר. ${error.message}`); }
   };
   const applyCloudSnapshot = async (snapshot,options={}) => {
     const allowed=()=>!options.shouldApply || options.shouldApply();

@@ -119,65 +119,89 @@ function withFilesStore(mode, fn) {
   }));
 }
 
+function parseLegacySingle(raw) {
+  const parsed = raw && JSON.parse(raw);
+  if (!parsed?.raw) return null;
+  const timestamp = new Date(parsed.importedAt).getTime();
+  return {
+    id: Number.isFinite(timestamp) ? 'file-' + timestamp : 'file-legacy',
+    filename: parsed.filename || 'קובץ שמור.ged',
+    raw: parsed.raw,
+    encoding: parsed.encoding || 'utf-8',
+    encodingInfo: parsed.encodingInfo,
+    importedAt: parsed.importedAt || new Date().toISOString(),
+  };
+}
+
+function parseLegacyFiles(rawList, singleRaw) {
+  if (rawList) {
+    const parsed = JSON.parse(rawList);
+    if (Array.isArray(parsed)) return parsed.filter(f => f && typeof f.raw === 'string');
+  }
+  const single = parseLegacySingle(singleRaw);
+  return single ? [single] : [];
+}
+
 function readLegacyLocalStorageFiles() {
-  const store = safeStorage();
-  if (!store) return [];
   try {
-    const rawList = store.getItem(LEGACY_FILES_KEY);
-    if (rawList) {
-      const parsed = JSON.parse(rawList);
-      if (Array.isArray(parsed)) return parsed.filter(f => f && typeof f.raw === 'string');
-    }
-    const singleRaw = store.getItem(LEGACY_SINGLE_KEY);
-    if (singleRaw) {
-      const parsed = JSON.parse(singleRaw);
-      if (parsed?.raw) {
-        return [{
-          id: 'file-' + (parsed.importedAt ? new Date(parsed.importedAt).getTime() : Date.now()),
-          filename: parsed.filename || 'קובץ שמור.ged',
-          raw: parsed.raw,
-          encoding: parsed.encoding || 'utf-8',
-          encodingInfo: parsed.encodingInfo,
-          importedAt: parsed.importedAt || new Date().toISOString(),
-        }];
-      }
-    }
-  } catch {}
-  return [];
+    const store = safeStorage();
+    return store ? parseLegacyFiles(store.getItem(LEGACY_FILES_KEY), store.getItem(LEGACY_SINGLE_KEY)) : [];
+  } catch {
+    return [];
+  }
 }
 
 async function ensureMigrated() {
   if (migrationPromise) return migrationPromise;
   migrationPromise = (async () => {
-    const legacy = readLegacyLocalStorageFiles();
-    if (!legacy.length) return;
     try {
-      await withFilesStore('readwrite', store => {
-        for (const item of legacy) {
-          store.put({
-            id: item.id || `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            filename: item.filename || 'קובץ שמור.ged',
-            raw: item.raw,
-            encoding: item.encoding || 'utf-8',
-            encodingInfo: item.encodingInfo || null,
-            importedAt: item.importedAt || new Date().toISOString(),
-            peopleCount: item.peopleCount ?? null,
-          });
-        }
-      });
       const ls = safeStorage();
-      if (ls) {
+      if (!ls) return;
+      const rawList = ls.getItem(LEGACY_FILES_KEY);
+      const singleRaw = ls.getItem(LEGACY_SINGLE_KEY);
+      const legacy = parseLegacyFiles(rawList, singleRaw);
+      if (!legacy.length) return;
+      const sourceUnchanged = () =>
+        ls.getItem(LEGACY_FILES_KEY) === rawList && ls.getItem(LEGACY_SINGLE_KEY) === singleRaw;
+      let copied = false;
+      await withFilesStore('readwrite', store => {
+        // Recheck once the transaction is running. A deletion in another tab
+        // may have removed the source while this transaction was queued.
+        const request = store.getKey(legacy[0].id || '');
+        request.onsuccess = () => {
+          try {
+            if (!sourceUnchanged()) return;
+            for (const item of legacy) {
+              store.put({
+                id: item.id || `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                filename: item.filename || 'קובץ שמור.ged',
+                raw: item.raw,
+                encoding: item.encoding || 'utf-8',
+                encodingInfo: item.encodingInfo || null,
+                importedAt: item.importedAt || new Date().toISOString(),
+                peopleCount: item.peopleCount ?? null,
+              });
+            }
+            copied = true;
+          } catch {
+            store.transaction.abort();
+          }
+        };
+      });
+      // A fallback write may have changed the keys while the transaction ran.
+      if (copied && sourceUnchanged()) {
+        if (rawList !== null) ls.removeItem(LEGACY_FILES_KEY);
+        if (singleRaw !== null) ls.removeItem(LEGACY_SINGLE_KEY);
         if (!ls.getItem(ACTIVE_ID_KEY) && legacy[0]?.id) {
           ls.setItem(ACTIVE_ID_KEY, legacy[0].id);
         }
-        ls.removeItem(LEGACY_FILES_KEY);
-        ls.removeItem(LEGACY_SINGLE_KEY);
       }
-      writeMetaCache(legacy);
     } catch {
       // Keep legacy localStorage intact if IndexedDB is unavailable.
     }
-  })();
+  })().finally(() => {
+    migrationPromise = null;
+  });
   return migrationPromise;
 }
 
@@ -216,7 +240,6 @@ export async function saveStoredFile(fileItem) {
   };
 
   try {
-    await ensureMigrated();
     const existing = await listSavedFiles();
     const match = existing.find(f => f.id === record.id || (f.filename === record.filename && f.raw === record.raw));
     if (match) record.id = match.id;
@@ -250,28 +273,37 @@ export async function saveStoredFile(fileItem) {
   }
 }
 
+function deleteLegacyStoredFile(fileId) {
+  // Unlike fallback reads, deletion must surface denied access and failed writes.
+  if (typeof localStorage === 'undefined') return;
+  const rawList = localStorage.getItem(LEGACY_FILES_KEY);
+  const single = parseLegacySingle(localStorage.getItem(LEGACY_SINGLE_KEY));
+  const list = rawList ? JSON.parse(rawList) : null;
+  if (rawList && !Array.isArray(list)) throw new Error('Invalid saved file list');
+
+  if (list?.some(file => file?.id === fileId)) {
+    const remaining = list.filter(file => file?.id !== fileId);
+    if (remaining.length) localStorage.setItem(LEGACY_FILES_KEY, JSON.stringify(remaining));
+    else localStorage.removeItem(LEGACY_FILES_KEY);
+  }
+  if (single?.id === fileId) localStorage.removeItem(LEGACY_SINGLE_KEY);
+}
+
 export async function deleteStoredFile(fileId) {
-  try {
-    await ensureMigrated();
+  // Let any in-flight migration finish, then remove the source before another
+  // migration can copy the target back into IndexedDB.
+  while (migrationPromise) await migrationPromise;
+  deleteLegacyStoredFile(fileId);
+  if (typeof globalThis.indexedDB !== 'undefined' || dbPromise) {
     await withFilesStore('readwrite', store => {
       store.delete(fileId);
     });
-    const remaining = await listSavedFiles();
-    if (getActiveStoredFileId() === fileId) {
-      setActiveStoredFileId(remaining[0]?.id || null);
-    }
-    writeMetaCache(remaining);
-    return remaining;
-  } catch {
-    const store = safeStorage();
-    const remaining = readLegacyLocalStorageFiles().filter(f => f.id !== fileId);
-    try {
-      if (store) store.setItem(LEGACY_FILES_KEY, JSON.stringify(remaining));
-      if (getActiveStoredFileId() === fileId) {
-        setActiveStoredFileId(remaining[0]?.id || null);
-      }
-      writeMetaCache(remaining);
-    } catch {}
-    return remaining;
   }
+
+  const remaining = await listSavedFiles();
+  if (getActiveStoredFileId() === fileId) {
+    setActiveStoredFileId(remaining[0]?.id || null);
+  }
+  writeMetaCache(remaining);
+  return remaining;
 }
