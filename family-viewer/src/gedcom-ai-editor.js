@@ -1751,16 +1751,19 @@ function replaceRecordRange(rawGedcom, range, updatedBlock) {
 
 export function allocateNextXref(rawGedcom, prefix) {
   const used = new Set();
-  for (const m of rawGedcom.matchAll(/(?:^|\r?\n)0\s+(@[^@]+@)\s+[A-Za-z0-9_]+/g)) {
+  for (const m of rawGedcom.matchAll(/(?:^|[\r\n])[^\S\r\n]*0+[^\S\r\n]+(@[^@\r\n]+@)[^\S\r\n]+[A-Za-z0-9_]+(?=\s|$)/g)) {
     used.add(m[1].toUpperCase());
   }
   const numRegex = new RegExp(`^@${prefix}(\\d+)@$`, 'i');
   let maxNum = 0;
   for (const xref of used) {
     const m = xref.match(numRegex);
-    if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+    if (!m) continue;
+    const num = Number(m[1]);
+    if (Number.isSafeInteger(num)) maxNum = Math.max(maxNum, num);
   }
-  let candidateNum = maxNum + 1;
+  // Above the safe range, start at 1: at most used.size IDs can collide.
+  let candidateNum = maxNum < Number.MAX_SAFE_INTEGER ? maxNum + 1 : 1;
   while (used.has(`@${prefix}${candidateNum}@`.toUpperCase())) {
     candidateNum++;
   }
