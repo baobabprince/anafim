@@ -276,59 +276,66 @@ export function inferredWidowhood(data, fid) {
  *  - spouses / partners (other partners in a shared family)
  *  - siblings — people sharing at least one parent (full or half siblings).
  *    Siblings are therefore distance 1 from the focus, not 2 via a parent.
- * Returns a Map<id, distance> with focus = 0. BFS handles cycles.
+ * Returns a Map<id, distance> with focus = 0, optionally bounded by maxDistance.
  */
-export function computeRadiusDistances(data, focusId) {
+export function computeRadiusDistances(data, focusId, maxDistance = Infinity) {
   if (!data?.people?.[focusId]) throw new Error('Focus person not found');
-  const parentsOf = new Map();
-  const childrenOf = new Map();
-  const spousesOf = new Map();
-  const ensure = (map, id) => {
-    if (!map.has(id)) map.set(id, new Set());
-    return map.get(id);
+  const parentFamilies = new Map();
+  const partnerFamilies = new Map();
+  const index = (map, id, group) => {
+    if (!map.has(id)) map.set(id, []);
+    map.get(id).push(group);
   };
-  for (const id of Object.keys(data.people)) {
-    ensure(parentsOf, id); ensure(childrenOf, id); ensure(spousesOf, id);
-  }
   for (const family of Object.values(data.families || {})) {
-    const partners = [...new Set(family.partners || [])].filter(id => data.people[id]);
-    const children = [...new Set(family.children || [])].filter(id => data.people[id] && !partners.includes(id));
-    for (const p of partners) {
-      for (const other of partners) if (other !== p) ensure(spousesOf, p).add(other);
-      for (const c of children) {
-        ensure(childrenOf, p).add(c);
-        ensure(parentsOf, c).add(p);
-      }
-    }
+    const partners = new Set((family.partners || []).filter(id => data.people[id]));
+    if (!partners.size) continue; // Without a shared parent there is no sibling edge.
+    const children = new Set((family.children || []).filter(id => data.people[id] && !partners.has(id)));
+    const group = { partners, children };
+    for (const id of partners) index(partnerFamilies, id, group);
+    for (const id of children) index(parentFamilies, id, group);
   }
-  // Siblings share at least one parent: union of a person's parents' children.
-  const siblingsOf = new Map();
-  for (const id of Object.keys(data.people)) {
-    const sibs = new Set();
-    for (const parent of parentsOf.get(id) || []) {
-      for (const child of childrenOf.get(parent) || []) if (child !== id) sibs.add(child);
-    }
-    siblingsOf.set(id, sibs);
-  }
-  const neighbors = id => {
-    const out = new Set();
-    for (const s of parentsOf.get(id) || []) out.add(s);
-    for (const s of childrenOf.get(id) || []) out.add(s);
-    for (const s of spousesOf.get(id) || []) out.add(s);
-    for (const s of siblingsOf.get(id) || []) out.add(s);
-    out.delete(id);
-    return out;
-  };
+
   const distances = new Map([[focusId, 0]]);
   const queue = [focusId];
+  const add = (id, distance) => {
+    if (distances.has(id)) return;
+    distances.set(id, distance);
+    queue.push(id);
+  };
+  // BFS reaches each group at its shortest distance. Scan each membership
+  // list a constant number of times, without building pairs of relatives.
+  const expandedChildren = new Set();
+  const expandedPartners = new Set();
+  const expandedParentFamilies = new Set();
+  const expandedSiblingParents = new Set();
+  const addChildren = (group, distance) => {
+    if (expandedChildren.has(group)) return;
+    expandedChildren.add(group);
+    for (const child of group.children) add(child, distance);
+  };
+  const addPartners = (group, distance) => {
+    if (expandedPartners.has(group)) return;
+    expandedPartners.add(group);
+    for (const partner of group.partners) add(partner, distance);
+  };
   for (let i = 0; i < queue.length; i++) {
     const id = queue[i];
     const d = distances.get(id);
-    for (const next of neighbors(id)) {
-      if (!distances.has(next)) {
-        distances.set(next, d + 1);
-        queue.push(next);
+    if (d >= maxDistance) break;
+    for (const group of parentFamilies.get(id) || []) {
+      if (expandedParentFamilies.has(group)) continue;
+      expandedParentFamilies.add(group);
+      addPartners(group, d + 1);
+      // Expand a parent's children across all unions to include half siblings.
+      for (const parent of group.partners) {
+        if (expandedSiblingParents.has(parent)) continue;
+        expandedSiblingParents.add(parent);
+        for (const union of partnerFamilies.get(parent)) addChildren(union, d + 1);
       }
+    }
+    for (const group of partnerFamilies.get(id) || []) {
+      addChildren(group, d + 1);
+      addPartners(group, d + 1);
     }
   }
   return distances;
@@ -338,16 +345,16 @@ export function computeRadiusDistances(data, focusId) {
 export function buildRadiusGraph(data, focusId, { radius = 2 } = {}) {
   if (!data?.people?.[focusId]) throw new Error('Focus person not found');
   radius = Number.isInteger(radius) && radius >= 1 && radius <= 6 ? radius : 2;
-  const distances = computeRadiusDistances(data, focusId);
+  const distances = computeRadiusDistances(data, focusId, radius);
   const people = new Map();
-  for (const [id, d] of distances) if (d <= radius && data.people[id]) people.set(id, data.people[id]);
+  for (const id of distances.keys()) people.set(id, data.people[id]);
   const families = new Map();
   for (const [fid, family] of Object.entries(data.families || {})) {
-    const partners = [...new Set(family.partners || [])].filter(id => people.has(id));
-    const children = [...new Set(family.children || [])].filter(id => people.has(id) && !partners.includes(id));
+    const partners = new Set((family.partners || []).filter(id => people.has(id)));
+    const children = new Set((family.children || []).filter(id => people.has(id) && !partners.has(id)));
     // A family dot only makes sense when it links at least two visible people.
-    if (partners.length + children.length >= 2) {
-      families.set(fid, { id: fid, partners: new Set(partners), children: new Set(children) });
+    if (partners.size + children.size >= 2) {
+      families.set(fid, { id: fid, partners, children });
     }
   }
   return {
