@@ -84,6 +84,70 @@ test('ancestral cycles do not recurse forever', () => {
   assert.equal(d.stats.cycles,true); assert.equal(d.stats.people,2);
 });
 
+test('generation depth follows the deepest parent across overlapping families', () => {
+  const d = parseGedcom(wrap(`0 @A@ INDI
+0 @B@ INDI
+0 @C@ INDI
+0 @D@ INDI
+0 @E@ INDI
+0 @F1@ FAM
+1 HUSB @A@
+1 CHIL @B@
+0 @F2@ FAM
+1 HUSB @A@
+1 WIFE @B@
+1 _PART @C@
+1 CHIL @D@
+1 CHIL @E@
+1 CHIL @C@
+0 @F3@ FAM
+1 HUSB @B@
+1 CHIL @D@`));
+  assert.deepEqual(d.families['@F2@'].children, ['@D@', '@E@']);
+  assert.equal(d.stats.generations, 3);
+  assert.equal(d.stats.cycles, false);
+});
+
+test('a reachable parent contributes one generation without unblocking a cycle', () => {
+  const d = parseGedcom(wrap(`0 @A@ INDI
+0 @B@ INDI
+0 @C@ INDI
+0 @D@ INDI
+0 @E@ INDI
+0 @F1@ FAM
+1 HUSB @A@
+1 CHIL @B@
+0 @F2@ FAM
+1 HUSB @B@
+1 WIFE @D@
+1 CHIL @C@
+0 @F3@ FAM
+1 HUSB @C@
+1 CHIL @D@
+1 CHIL @E@`));
+  assert.equal(d.stats.generations, 3);
+  assert.equal(d.stats.cycles, true);
+});
+
+test('inferred partner surnames exclude the individual but keep shared names', () => {
+  const d = parseGedcom(wrap(`0 @A@ INDI
+1 NAME Ava /Lane/
+1 SEX F
+0 @B@ INDI
+1 NAME Bea /Lee/
+1 SEX F
+0 @C@ INDI
+1 NAME Cam /Lee/
+1 SEX F
+0 @F@ FAM
+1 WIFE @A@
+1 _PART @B@
+1 _PART @C@`));
+  assert.equal(d.people['@A@'].marriedSurname, 'Lee');
+  assert.equal(d.people['@B@'].marriedSurname, '');
+  assert.equal(d.people['@C@'].marriedSurname, '');
+});
+
 test('UTF-8, UTF-16 and Hebrew Windows-1255 can be decoded', () => {
   const raw = wrap('0 @A@ INDI\n1 NAME תמר /לוין/');
   assert.equal(decodeGedcom(new TextEncoder().encode(raw).buffer).text,raw);

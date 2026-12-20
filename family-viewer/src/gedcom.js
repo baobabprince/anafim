@@ -226,14 +226,29 @@ function* parseGedcomSteps(raw) {
   // Reconcile both directions: many genealogy programs omit one side of a link.
   yield 85;
   let reconciled = 0;
+  const familyLinks = new Map();
+  const parentLinks = new Map();
+  const spouseLinks = new Map();
+  const getLinks = (map, id, initial) => {
+    if (!map.has(id)) map.set(id, new Set(initial()));
+    return map.get(id);
+  };
+  const getFamilyLinks = f => {
+    if (!familyLinks.has(f)) familyLinks.set(f, {
+      partners: new Set(f.partners), children: new Set(f.children),
+    });
+    return familyLinks.get(f);
+  };
   for (const p of Object.values(people)) {
     if (++reconciled % 1000 === 0) yield 87;
-    for (const pf of p.parentFamilies) {
-      if (families[pf.id]) families[pf.id].children = unique([...families[pf.id].children, p.id]);
-      else warn(`קישור למשפחה חסרה בקובץ: ${pf.id}`);
+    const parents = getLinks(parentLinks, p.id, () => p.parentFamilies.map(pf => pf.id));
+    const spouses = getLinks(spouseLinks, p.id, () => p.spouseFamilies);
+    for (const fid of parents) {
+      if (Object.hasOwn(families, fid)) getFamilyLinks(families[fid]).children.add(p.id);
+      else warn(`קישור למשפחה חסרה בקובץ: ${fid}`);
     }
-    for (const fid of p.spouseFamilies) {
-      if (families[fid]) families[fid].partners = unique([...families[fid].partners, p.id]);
+    for (const fid of spouses) {
+      if (Object.hasOwn(families, fid)) getFamilyLinks(families[fid]).partners.add(p.id);
       else warn(`קישור למשפחה חסרה בקובץ: ${fid}`);
     }
   }
@@ -241,36 +256,59 @@ function* parseGedcomSteps(raw) {
   reconciled = 0;
   for (const f of Object.values(families)) {
     if (++reconciled % 1000 === 0) yield 91;
-    for (const id of [...f.partners, ...f.children]) if (!people[id]) warn(`קישור לאדם חסר בקובץ: ${id}`);
-    f.partners = f.partners.filter(id => people[id]);
-    f.children = f.children.filter(id => people[id] && !f.partners.includes(id));
-    for (const id of f.partners) people[id].spouseFamilies = unique([...people[id].spouseFamilies, f.id]);
-    for (const id of f.children) if (!people[id].parentFamilies.some(pf => pf.id === f.id)) people[id].parentFamilies.push({ id: f.id, type: 'birth' });
+    const { partners, children } = getFamilyLinks(f);
+    for (const id of partners) if (!Object.hasOwn(people, id)) warn(`קישור לאדם חסר בקובץ: ${id}`);
+    for (const id of children) if (!Object.hasOwn(people, id)) warn(`קישור לאדם חסר בקובץ: ${id}`);
+    f.partners = [...partners].filter(id => Object.hasOwn(people, id));
+    f.children = [...children].filter(id => Object.hasOwn(people, id) && !partners.has(id));
+    for (const id of f.partners) spouseLinks.get(id).add(f.id);
+    for (const id of f.children) {
+      const parents = parentLinks.get(id);
+      if (parents.has(f.id)) continue;
+      parents.add(f.id);
+      people[id].parentFamilies.push({ id: f.id, type: 'birth' });
+    }
+    familyLinks.delete(f);
   }
+  parentLinks.clear();
   yield 93;
   const resolveNotes = list => list.map(n => ref(n) ? (notes[n] || 'הפניה להערה שאינה כלולה בקובץ') : n).filter(Boolean);
+  // Three distinct surnames are enough to establish ambiguity even after
+  // excluding the current partner. Cache the summary once per family.
+  const familySurnames = new Map();
+  const getFamilySurnames = fid => {
+    if (!familySurnames.has(fid)) {
+      const counts = new Map();
+      for (const pid of families[fid].partners) {
+        const surname = people[pid].surname.trim();
+        if (!surname) continue;
+        counts.set(surname, (counts.get(surname) || 0) + 1);
+        if (counts.size === 3) break;
+      }
+      familySurnames.set(fid, counts);
+    }
+    return familySurnames.get(fid);
+  };
   reconciled = 0;
   for (const p of Object.values(people)) {
     if (++reconciled % 1000 === 0) yield 95;
-    p.parentFamilies = p.parentFamilies.filter(pf => families[pf.id]);
-    p.spouseFamilies = p.spouseFamilies.filter(id => families[id]);
+    p.parentFamilies = p.parentFamilies.filter(pf => Object.hasOwn(families, pf.id));
+    p.spouseFamilies = [...spouseLinks.get(p.id)].filter(id => Object.hasOwn(families, id));
+    spouseLinks.delete(p.id);
     p.notes = resolveNotes(p.notes);
     p.events.forEach(e => { e.notes = resolveNotes(e.notes); });
     p.associations.forEach(a => { a.notes = resolveNotes(a.notes); });
     if (p.sex === 'F' && !p.marriedSurname && p.spouseFamilies.length) {
-      const partnerSurnames = [];
+      const ownSurname = p.surname.trim();
+      const partnerSurnames = new Set();
       for (const fid of p.spouseFamilies) {
-        const family = families[fid];
-        if (!family) continue;
-        for (const pid of family.partners) {
-          if (pid === p.id) continue;
-          const partner = people[pid];
-          if (partner?.surname) partnerSurnames.push(partner.surname);
+        for (const [surname, count] of getFamilySurnames(fid)) {
+          if (surname !== ownSurname || count > 1) partnerSurnames.add(surname);
         }
+        if (partnerSurnames.size > 1) break;
       }
-      const uniqueSurnames = [...new Set(partnerSurnames.map(s => s.trim()).filter(Boolean))];
-      if (uniqueSurnames.length === 1) {
-        const candidate = uniqueSurnames[0];
+      if (partnerSurnames.size === 1) {
+        const [candidate] = partnerSurnames;
         if (!p.birthSurname || normalize(candidate) !== normalize(p.birthSurname)) p.marriedSurname = candidate;
       }
     }
@@ -338,24 +376,47 @@ export async function parseGedcomAsync(raw, { onProgress = () => {}, signal, tim
   }
 }
 
-export function calculateStats(people, families) {
-  // Kahn's algorithm is iterative, handles large trees, and does not recurse on cycles.
-  const ids = Object.keys(people), depths = {}, indegrees = {}, descendants = {};
-  ids.forEach(id => { depths[id] = 1; indegrees[id] = 0; descendants[id] = new Set(); });
-  for (const f of Object.values(families)) for (const parent of f.partners) for (const kid of f.children) {
-    if (parent !== kid && people[parent] && people[kid] && !descendants[parent].has(kid)) { descendants[parent].add(kid); indegrees[kid]++; }
+function calculateStats(people, families) {
+  // Reconciliation makes each family's partner and child lists disjoint.
+  // Treat a family as one dependency for each child, ready once all its
+  // parents have been processed. This avoids storing every parent-child pair.
+  const ids = Object.keys(people);
+  const depths = new Map(ids.map(id => [id, 1]));
+  const pending = new Map(ids.map(id => [id, 0]));
+  const outgoing = new Map();
+  const groups = [];
+  const familyList = Object.values(families);
+  for (const family of familyList) {
+    if (!family.partners.length || !family.children.length) continue;
+    const group = { remaining: family.partners.length, childDepth: 0, children: family.children };
+    groups.push(group);
+    for (const parent of family.partners) {
+      if (!outgoing.has(parent)) outgoing.set(parent, []);
+      outgoing.get(parent).push(group);
+    }
+    for (const kid of group.children) pending.set(kid, pending.get(kid) + 1);
   }
-  const queue = ids.filter(id => !indegrees[id]);
-  let max = 1, cursor = 0;
-  while (cursor < queue.length) {
-    const id = queue[cursor++];
-    for (const kid of descendants[id]) {
-      depths[kid] = Math.max(depths[kid], depths[id] + 1);
-      max = Math.max(max, depths[kid]);
-      if (--indegrees[kid] === 0) queue.push(kid);
+
+  const queue = ids.filter(id => pending.get(id) === 0);
+  let max = 1;
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const id = queue[cursor];
+    for (const group of outgoing.get(id) || []) {
+      group.childDepth = Math.max(group.childDepth, depths.get(id) + 1);
+      if (--group.remaining !== 0) continue;
+      max = Math.max(max, group.childDepth);
+      for (const kid of group.children) {
+        depths.set(kid, Math.max(depths.get(kid), group.childDepth));
+        const left = pending.get(kid) - 1;
+        pending.set(kid, left);
+        if (left === 0) queue.push(kid);
+      }
     }
   }
-  return { people: ids.length, families: Object.keys(families).length, generations: max, cycles: cursor < ids.length, women: ids.filter(id => people[id].sex === 'F').length, men: ids.filter(id => people[id].sex === 'M').length };
+  // Preserve the depth reached from processed parents even when another
+  // parent in the same family is blocked by a cycle.
+  for (const group of groups) if (group.remaining) max = Math.max(max, group.childDepth);
+  return { people: ids.length, families: familyList.length, generations: max, cycles: queue.length < ids.length, women: ids.filter(id => people[id].sex === 'F').length, men: ids.filter(id => people[id].sex === 'M').length };
 }
 
 export function getRelations(data, id, parentFamilyId) {
