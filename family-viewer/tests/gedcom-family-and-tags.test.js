@@ -7,6 +7,7 @@ import {
   findRelationshipPath,
   decodeGedcom,
 } from '../src/gedcom.js';
+import { importGedcomFile } from '../src/import-gedcom.js';
 import { personInformation, eventTitle } from '../src/person-info.js';
 import {
   INDI_EVENT_TAGS,
@@ -71,6 +72,31 @@ function coupleGed() {
 1 MARR
 2 DATE 1975`);
 }
+
+test('large imported xrefs leave room to create a person and family without changing existing IDs', async () => {
+  for (const [prefix, tag] of [['I', 'INDI'], ['F', 'FAM']]) {
+    assert.equal(allocateNextXref(`0 @${prefix}9007199254740990@ ${tag}`, prefix), `@${prefix}9007199254740991@`);
+  }
+  const file = new Blob([wrap(`0 @I1@ INDI
+1 NAME Existing /Person/
+0 @i2@ INDI
+1 NAME Another /Person/
+0 @I9007199254740991@ INDI
+0 @I9007199254740992@ INDI
+ 00 @f1@ FAM
+0 @F9007199254740991@ FAM
+0 @F9007199254740992@ FAM`)]);
+  const imported = await importGedcomFile(file);
+  const report = applyPersonUpdatesWithReport(imported.raw, '@I1@', {
+    relatives: [{ relation: 'father', givenName: 'New', surname: 'Parent' }],
+  });
+  assert.deepEqual(report.createdPeople, ['@I3@']);
+  assert.deepEqual(report.createdFamilies, ['@F2@']);
+  const updated = parseGedcom(report.raw);
+  for (const id of Object.keys(imported.data.people)) assert.ok(updated.people[id]);
+  for (const id of Object.keys(imported.data.families)) assert.ok(updated.families[id]);
+  assert.deepEqual(getRelations(updated, '@I1@').parents.map(p => p.id), ['@I3@']);
+});
 
 // ============================================================================
 // 1. PARENTS ADDITION TESTS
