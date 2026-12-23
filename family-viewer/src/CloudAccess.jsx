@@ -52,11 +52,22 @@ import {
   loadDeviceVaultCache,
   loadAnyDeviceVaultForUser,
   clearDeviceVaultState,
+  revokeDeviceVaultSession,
 } from './vault-device-key.js';
 import setupSQL from '../supabase/migrations/202610180001_private_vault.sql?raw';
 
 const AUTO_SYNC_PREF_KEY = 'anafim-cloud-autosync-v1';
 const OAUTH_PENDING_KEY = 'anafim-cloud-oauth-pending-v1';
+
+// This claim identifies the same Supabase session across access token refreshes.
+function vaultSessionId(accessToken) {
+  try {
+    const { session_id } = JSON.parse(atob(accessToken.split('.')[1].replaceAll('-', '+').replaceAll('_', '/')));
+    return typeof session_id === 'string' && session_id ? session_id : null;
+  } catch {
+    return null;
+  }
+}
 
 function markOAuthPending() {
   try {
@@ -191,7 +202,9 @@ export default function CloudAccess({
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState(config?.url || '');
   const [publicKey, setPublicKey] = useState(config?.key || '');
-  const [user, setUser] = useState(null);
+  const [auth, setAuth] = useState(null);
+  const user = auth?.user || null;
+  const sessionId = auth?.sessionId || null;
   const [head, setHead] = useState(null);
   const [phase, setPhase] = useState('signed-out');
   const [busy, setBusy] = useState(false);
@@ -249,9 +262,9 @@ export default function CloudAccess({
     if (!next) {
       clearDeviceVaultState();
     } else if (keyRef.current && userIdRef.current && headRef.current?.vault_id) {
-      saveDeviceVaultKey(userIdRef.current, headRef.current.vault_id, keyRef.current);
+      saveDeviceVaultKey(userIdRef.current, headRef.current.vault_id, keyRef.current, sessionId);
       if (!propsRef.current.bundle.isDemo) {
-        saveDeviceVaultCache(userIdRef.current, headRef.current, currentSnapshot(), keyRef.current);
+        saveDeviceVaultCache(userIdRef.current, headRef.current, currentSnapshot(), keyRef.current, sessionId);
       }
     }
   };
@@ -342,7 +355,7 @@ export default function CloudAccess({
       const nextUserId = nextUser?.id || null;
       if (sessionUserId !== nextUserId) propsRef.current.onClearUndo();
       sessionUserId = nextUserId;
-      setUser(nextUser);
+      setAuth(nextUser ? { user: nextUser, sessionId: vaultSessionId(session.access_token) } : null);
     };
     const { data } = client.auth.onAuthStateChange((_event, session) => {
       if (active) applySession(session);
@@ -440,7 +453,7 @@ export default function CloudAccess({
       epochRef.current++;
       keyRef.current = null;
     };
-  }, [user?.id, config]);
+  }, [user?.id, sessionId, config]);
 
   async function applyRemoteSnapshot(stamp, item, { closeDialog = false, silent = false } = {}) {
     if (propsRef.current.isModalOpen) throw new Error(t('cloud.closeUploadFirst'));
@@ -474,7 +487,7 @@ export default function CloudAccess({
       payload = await gatewayRef.current.read(keyRef.current, h);
       assertEpoch(stamp);
       if (rememberDeviceRef.current) {
-        saveDeviceVaultCache(userIdRef.current, h, payload, keyRef.current);
+        saveDeviceVaultCache(userIdRef.current, h, payload, keyRef.current, sessionId);
       }
     }
     pendingRef.current = { head: h, payload };
@@ -512,7 +525,7 @@ export default function CloudAccess({
     baselineRef.current = fp;
     updateHead(h);
     if (rememberDeviceRef.current && userIdRef.current) {
-      saveDeviceVaultCache(userIdRef.current, h, payload, keyRef.current);
+      saveDeviceVaultCache(userIdRef.current, h, payload, keyRef.current, sessionId);
     }
     pendingRef.current = null;
     setPhase('ready');
@@ -571,7 +584,7 @@ export default function CloudAccess({
       baselineRef.current = await snapshotFingerprint(payload);
       updateHead(latest);
       if (rememberDeviceRef.current && userIdRef.current) {
-        saveDeviceVaultCache(userIdRef.current, latest, payload, keyRef.current);
+        saveDeviceVaultCache(userIdRef.current, latest, payload, keyRef.current, sessionId);
       }
       setNotice(t('cloud.remoteUpdate'));
     } catch {
@@ -602,7 +615,7 @@ export default function CloudAccess({
       window.removeEventListener('focus', notify);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [user?.id, phase === 'loading']);
+  }, [user?.id, sessionId, phase === 'loading']);
 
   useEffect(() => {
     if (!auto || phase !== 'ready' || bundle.isDemo || !keyRef.current) return;
@@ -616,7 +629,7 @@ export default function CloudAccess({
       } catch {}
     }, 1400);
     return () => clearTimeout(timer);
-  }, [bundle.raw, bundle.filename, auto, phase]);
+  }, [bundle.raw, bundle.filename, auto, phase, sessionId]);
 
   useEffect(() => {
     if (rememberDevice) return;
@@ -711,12 +724,16 @@ export default function CloudAccess({
       const payload = currentSnapshot();
       const h = await gatewayRef.current.save(initial.key, initial.envelope, payload, null);
       assertEpoch(stamp);
+      const fp = await snapshotFingerprint(payload);
+      assertEpoch(stamp);
       keyRef.current = initial.key;
-      baselineRef.current = await snapshotFingerprint(payload);
+      baselineRef.current = fp;
       updateHead(h);
       if (rememberDeviceRef.current && user?.id) {
-        await saveDeviceVaultKey(user.id, h.vault_id, initial.key);
-        await saveDeviceVaultCache(user.id, h, payload, initial.key);
+        await saveDeviceVaultKey(user.id, h.vault_id, initial.key, sessionId);
+        assertEpoch(stamp);
+        await saveDeviceVaultCache(user.id, h, payload, initial.key, sessionId);
+        assertEpoch(stamp);
       }
       pendingRef.current = null;
       setRecovery('');
@@ -736,7 +753,7 @@ export default function CloudAccess({
     }
     keyRef.current = key;
     if (rememberDeviceRef.current) {
-      await saveDeviceVaultKey(user.id, latest.vault_id, key);
+      await saveDeviceVaultKey(user.id, latest.vault_id, key, sessionId);
     } else {
       await clearDeviceVaultState(user.id, latest.vault_id);
     }
@@ -835,15 +852,19 @@ export default function CloudAccess({
     task(async () => {
       setConfirmAction(null);
       wipe();
-      await clearDeviceVaultState();
-      updateHead(null);
-      const { error } = await clientRef.current.auth.signOut({ scope: 'local' });
-      if (error) {
-        setUser(null);
-        throw new Error(t('cloud.lockPartialLogout'));
+      const client = clientRef.current;
+      let storageCleared = true;
+      try {
+        await revokeDeviceVaultSession(sessionId);
+      } catch {
+        storageCleared = false;
       }
-      setUser(null);
+      updateHead(null);
+      const signedOut = await client.auth.signOut({ scope: 'local' }).then(({ error }) => !error, () => false);
+      setAuth(null);
       setPhase('signed-out');
+      if (!storageCleared) setError(t('cloud.deviceCleanupFailed'));
+      else if (!signedOut) setError(t('cloud.lockPartialLogout'));
     });
 
   const logout = () => {

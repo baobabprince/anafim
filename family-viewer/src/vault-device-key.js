@@ -13,6 +13,7 @@
 const DB_NAME = 'anafim-vault-device-v1';
 const KEY_STORE = 'keys';
 const CACHE_STORE = 'cache';
+const REVOKED_SESSION_STORE = 'revoked-sessions';
 const REMEMBER_PREF_KEY = 'anafim-vault-remember-pref-v1';
 const HAS_KEY_FLAG = 'anafim-vault-has-device-key-v1';
 
@@ -66,7 +67,7 @@ function openDb() {
   }
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
-      const req = globalThis.indexedDB.open(DB_NAME, 1);
+      const req = globalThis.indexedDB.open(DB_NAME, 2);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(KEY_STORE)) {
@@ -74,6 +75,9 @@ function openDb() {
         }
         if (!db.objectStoreNames.contains(CACHE_STORE)) {
           db.createObjectStore(CACHE_STORE, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(REVOKED_SESSION_STORE)) {
+          db.createObjectStore(REVOKED_SESSION_STORE, { keyPath: 'id' });
         }
       };
       req.onsuccess = () => {
@@ -94,46 +98,59 @@ function openDb() {
 
 const recordId = (userId, vaultId) => `${userId}:${vaultId}`;
 
-function withStore(storeName, mode, fn) {
+function withTransaction(stores, mode, run) {
   return openDb().then(
     db =>
       new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, mode);
-        let req;
-        try {
-          req = fn(tx.objectStore(storeName));
-        } catch (err) {
-          reject(err);
-          return;
-        }
+        const tx = db.transaction(stores, mode);
         let value;
-        if (req && typeof req === 'object' && 'onsuccess' in req) {
-          req.onsuccess = () => {
-            value = req.result;
-          };
-        }
         tx.oncomplete = () => resolve(value);
         tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
         tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+        try {
+          run(tx, result => { value = result; });
+        } catch (err) {
+          tx.abort();
+          reject(err);
+        }
       })
   );
 }
 
+function withStore(storeName, mode, fn) {
+  return withTransaction(storeName, mode, (tx, result) => {
+    const req = fn(tx.objectStore(storeName));
+    req.onsuccess = () => result(req.result);
+  });
+}
+
+function saveForSession(storeName, record, sessionId) {
+  // Share a read-write transaction scope with logout so the check and put
+  // cannot straddle cleanup, even when the writer is still signed in.
+  return withTransaction([REVOKED_SESSION_STORE, storeName], 'readwrite', (tx, result) => {
+    const check = tx.objectStore(REVOKED_SESSION_STORE).get(sessionId);
+    check.onsuccess = () => {
+      if (check.result) return;
+      const put = tx.objectStore(storeName).put(record);
+      put.onsuccess = () => {
+        if (storeName === KEY_STORE) setHasKeyFlag(true);
+        result(true);
+      };
+    };
+  }).then(saved => saved === true);
+}
+
 /** Save an unlocked CryptoKey in IndexedDB for this user+vault. */
-export async function saveDeviceVaultKey(userId, vaultId, key) {
-  if (!userId || !vaultId || !key) return false;
+export async function saveDeviceVaultKey(userId, vaultId, key, sessionId) {
+  if (!userId || !vaultId || !key || !sessionId) return false;
   try {
-    await withStore(KEY_STORE, 'readwrite', store =>
-      store.put({
-        id: recordId(userId, vaultId),
-        userId,
-        vaultId,
-        key,
-        savedAt: new Date().toISOString(),
-      })
-    );
-    setHasKeyFlag(true);
-    return true;
+    return await saveForSession(KEY_STORE, {
+      id: recordId(userId, vaultId),
+      userId,
+      vaultId,
+      key,
+      savedAt: new Date().toISOString(),
+    }, sessionId);
   } catch {
     return false;
   }
@@ -151,8 +168,8 @@ export async function loadDeviceVaultKey(userId, vaultId) {
 }
 
 /** Save an encrypted copy of the latest vault snapshot for instant / offline startup. */
-export async function saveDeviceVaultCache(userId, head, payload, key) {
-  if (!userId || !head?.vault_id || !head?.revision_id || !payload || !key || !globalThis.crypto?.subtle) {
+export async function saveDeviceVaultCache(userId, head, payload, key, sessionId) {
+  if (!userId || !head?.vault_id || !head?.revision_id || !payload || !key || !sessionId || !globalThis.crypto?.subtle) {
     return false;
   }
   try {
@@ -165,18 +182,15 @@ export async function saveDeviceVaultCache(userId, head, payload, key) {
         te.encode(JSON.stringify(payload))
       )
     );
-    await withStore(CACHE_STORE, 'readwrite', store =>
-      store.put({
-        id: recordId(userId, head.vault_id),
-        userId,
-        vaultId: head.vault_id,
-        head,
-        iv,
-        ciphertext,
-        savedAt: new Date().toISOString(),
-      })
-    );
-    return true;
+    return await saveForSession(CACHE_STORE, {
+      id: recordId(userId, head.vault_id),
+      userId,
+      vaultId: head.vault_id,
+      head,
+      iv,
+      ciphertext,
+      savedAt: new Date().toISOString(),
+    }, sessionId);
   } catch {
     return false;
   }
@@ -237,4 +251,15 @@ export async function clearDeviceVaultState(userId = null, vaultId = null) {
   } catch {
     setHasKeyFlag(false);
   }
+}
+
+/** Revoke the signing-out session and clear remembered vaults in one transaction. */
+export async function revokeDeviceVaultSession(sessionId) {
+  setHasKeyFlag(false);
+  await withTransaction([REVOKED_SESSION_STORE, KEY_STORE, CACHE_STORE], 'readwrite', tx => {
+    if (sessionId) tx.objectStore(REVOKED_SESSION_STORE).put({ id: sessionId });
+    tx.objectStore(KEY_STORE).clear();
+    const clear = tx.objectStore(CACHE_STORE).clear();
+    clear.onsuccess = () => setHasKeyFlag(false);
+  });
 }

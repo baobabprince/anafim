@@ -217,6 +217,7 @@ export default {
   'cloud.optionalHint': 'Optional. Saves an encrypted copy in the cloud — only you can open it.',
   'cloud.saveRecovery': 'Confirm that you saved the recovery key in a safe place before continuing.',
   'cloud.workingSecure': 'Working securely…',
+  'cloud.deviceCleanupFailed': 'The browser could not remove the remembered vault. Clear this site’s data on this device.',
   'cloud.lockPartialLogout': 'Key locked. Sign-out did not finish; try again when online.',
   'cloud.cancelled': 'Action cancelled.',
   'cloud.syncUnavailable': 'Sync unavailable',
