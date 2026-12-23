@@ -41,6 +41,14 @@ import {
   extractCurrentPersonFields,
 } from './ai-service.js';
 import { applyPersonUpdatesWithReport, validatePersonUpdates } from './gedcom-ai-editor.js';
+import {
+  confirmedRelativeUpdates,
+  createRelativeReview,
+  relativeReviewTextFields,
+  reviewedChildFamily,
+  reviewShowsChildFamily,
+  reviewShowsPedigree,
+} from './ai-relative-review.js';
 import { getRelations, lifeLabel, normalize } from './gedcom.js';
 import {
   MANUAL_TAG_GROUPS,
@@ -162,28 +170,6 @@ function formatDiffValue(val) {
   const s = String(val ?? '').trim();
   return s || '—';
 }
-
-const DRAFT_REL_PREVIEW_KEYS = new Set([
-  'relation',
-  'givenName',
-  'surname',
-  'sex',
-  'birthDate',
-  'birthPlace',
-  'deathDate',
-  'deathPlace',
-  'occupation',
-  'marriageDate',
-  'marriagePlace',
-  'divorceDate',
-  'engagementDate',
-  'pedigree',
-  'existingPersonId',
-  'otherParentName',
-  'targetFamilyId',
-  'halfParentId',
-  'notes',
-]);
 
 function makeEmptyFamilyForm() {
   return {
@@ -556,36 +542,7 @@ export function EditPersonAiModal({
                 p => p.id !== person.id && normalize(p.name) === normalize(fullName),
               )
             : null;
-        const rawExtras = {};
-        for (const [k, v] of Object.entries(rel)) {
-          if (!DRAFT_REL_PREVIEW_KEYS.has(k) && v !== undefined) rawExtras[k] = v;
-        }
-        return {
-          key: `rel-${idx}`,
-          checked: true,
-          relation: rel.relation,
-          givenName: rel.givenName || '',
-          surname: rel.surname || '',
-          sex: rel.sex || inferSexFromRelation(rel.relation),
-          birthDate: rel.birthDate || '',
-          birthPlace: rel.birthPlace || '',
-          deathDate: rel.deathDate || '',
-          deathPlace: rel.deathPlace || '',
-          occupation: rel.occupation || '',
-          marriageDate: rel.marriageDate || '',
-          marriagePlace: rel.marriagePlace || '',
-          divorceDate: rel.divorceDate || '',
-          engagementDate: rel.engagementDate || '',
-          pedigree: rel.pedigree || 'birth',
-          existingPersonId: rel.existingPersonId || '',
-          matchedPersonId: existingMatch?.id || '',
-          matchedPersonName: existingMatch?.name || '',
-          otherParentName: rel.otherParentName || '',
-          targetFamilyId: rel.targetFamilyId || '',
-          halfParentId: rel.halfParentId || '',
-          notes: Array.isArray(rel.notes) ? rel.notes.join('\n') : '',
-          rawExtras,
-        };
+        return createRelativeReview(rel, `rel-${idx}`, existingMatch);
       });
 
       const draftTags = [
@@ -643,35 +600,7 @@ export function EditPersonAiModal({
       }
     }
 
-    const checkedRelatives = (pendingUpdate.relatives || [])
-      .filter(r => r.checked)
-      .map(r => {
-        const out = { ...(r.rawExtras || {}), relation: r.relation };
-        if (r.existingPersonId) {
-          out.existingPersonId = r.existingPersonId;
-        } else {
-          if (r.givenName.trim()) out.givenName = r.givenName.trim();
-          if (r.surname.trim()) out.surname = r.surname.trim();
-          if (r.sex) out.sex = r.sex;
-        }
-        if (r.birthDate.trim()) out.birthDate = r.birthDate.trim();
-        if (r.birthPlace.trim()) out.birthPlace = r.birthPlace.trim();
-        if (r.deathDate.trim()) out.deathDate = r.deathDate.trim();
-        if (r.deathPlace.trim()) out.deathPlace = r.deathPlace.trim();
-        if (r.occupation.trim()) out.occupation = r.occupation.trim();
-        if (r.marriageDate.trim()) out.marriageDate = r.marriageDate.trim();
-        if (r.marriagePlace.trim()) out.marriagePlace = r.marriagePlace.trim();
-        if (r.divorceDate.trim()) out.divorceDate = r.divorceDate.trim();
-        if (r.engagementDate.trim()) out.engagementDate = r.engagementDate.trim();
-        if (r.pedigree && r.pedigree !== 'birth') out.pedigree = r.pedigree;
-        if (r.otherParentName.trim()) out.otherParentName = r.otherParentName.trim();
-        if (r.targetFamilyId) out.targetFamilyId = r.targetFamilyId;
-        if (r.halfParentId) out.halfParentId = r.halfParentId;
-        if (r.notes.trim()) {
-          out.notes = r.notes.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-        }
-        return out;
-      });
+    const checkedRelatives = confirmedRelativeUpdates(pendingUpdate.relatives || [], spouseFamilyOptions);
     if (checkedRelatives.length) rawUpdates.relatives = checkedRelatives;
 
     for (const tagItem of pendingUpdate.structuredTags || []) {
@@ -2273,156 +2202,57 @@ export function EditPersonAiModal({
                           <option key={k} value={k}>{label}</option>
                         ))}
                       </select>
-                      <select
-                        aria-label="מין בן המשפחה"
-                        disabled={!rel.checked || Boolean(rel.existingPersonId)}
-                        value={rel.sex}
-                        onChange={e => setPendingUpdate(prev => ({
-                          ...prev,
-                          relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, sex: e.target.value } : r)),
-                        }))}
-                      >
-                        <option value="U">לא ידוע (U)</option>
-                        <option value="M">זכר (M)</option>
-                        <option value="F">נקבה (F)</option>
-                      </select>
                       {!rel.existingPersonId && (
-                        <>
-                          <input
-                            type="text"
-                            placeholder="שם פרטי"
-                            disabled={!rel.checked}
-                            value={rel.givenName}
-                            onChange={e => setPendingUpdate(prev => ({
-                              ...prev,
-                              relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, givenName: e.target.value } : r)),
-                            }))}
-                          />
-                          <input
-                            type="text"
-                            placeholder="שם משפחה"
-                            disabled={!rel.checked}
-                            value={rel.surname}
-                            onChange={e => setPendingUpdate(prev => ({
-                              ...prev,
-                              relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, surname: e.target.value } : r)),
-                            }))}
-                          />
-                        </>
-                      )}
-                      {(rel.birthDate || rel.birthPlace) && (
-                        <>
-                          <input
-                            type="text"
-                            placeholder="תאריך לידה"
-                            disabled={!rel.checked}
-                            value={rel.birthDate}
-                            onChange={e => setPendingUpdate(prev => ({
-                              ...prev,
-                              relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, birthDate: e.target.value } : r)),
-                            }))}
-                          />
-                          <input
-                            type="text"
-                            placeholder="מקום לידה"
-                            disabled={!rel.checked}
-                            value={rel.birthPlace}
-                            onChange={e => setPendingUpdate(prev => ({
-                              ...prev,
-                              relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, birthPlace: e.target.value } : r)),
-                            }))}
-                          />
-                        </>
-                      )}
-                      {(rel.deathDate || rel.deathPlace) && (
-                        <>
-                          <input
-                            type="text"
-                            placeholder="תאריך פטירה"
-                            disabled={!rel.checked}
-                            value={rel.deathDate}
-                            onChange={e => setPendingUpdate(prev => ({
-                              ...prev,
-                              relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, deathDate: e.target.value } : r)),
-                            }))}
-                          />
-                          <input
-                            type="text"
-                            placeholder="מקום פטירה"
-                            disabled={!rel.checked}
-                            value={rel.deathPlace}
-                            onChange={e => setPendingUpdate(prev => ({
-                              ...prev,
-                              relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, deathPlace: e.target.value } : r)),
-                            }))}
-                          />
-                        </>
-                      )}
-                      {rel.occupation && (
-                        <input
-                          type="text"
-                          placeholder="עיסוק"
+                        <select
+                          aria-label="מין בן המשפחה"
                           disabled={!rel.checked}
-                          value={rel.occupation}
+                          value={rel.sex}
                           onChange={e => setPendingUpdate(prev => ({
                             ...prev,
-                            relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, occupation: e.target.value } : r)),
+                            relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, sex: e.target.value } : r)),
                           }))}
-                        />
+                        >
+                          <option value="U">לא ידוע (U)</option>
+                          <option value="M">זכר (M)</option>
+                          <option value="F">נקבה (F)</option>
+                        </select>
                       )}
-                      {(rel.marriageDate || rel.marriagePlace) && (
-                        <>
-                          <input
-                            type="text"
-                            placeholder="תאריך נישואים"
+                      {relativeReviewTextFields(rel, spouseFamilyOptions).map(([key, label]) => {
+                        const Field = key === 'notes' ? 'textarea' : 'input';
+                        return (
+                          <Field
+                            key={key}
+                            aria-label={label}
+                            placeholder={label}
                             disabled={!rel.checked}
-                            value={rel.marriageDate}
+                            value={rel[key]}
                             onChange={e => setPendingUpdate(prev => ({
                               ...prev,
-                              relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, marriageDate: e.target.value } : r)),
+                              relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, [key]: e.target.value } : r)),
                             }))}
                           />
-                          <input
-                            type="text"
-                            placeholder="מקום נישואים"
-                            disabled={!rel.checked}
-                            value={rel.marriagePlace}
-                            onChange={e => setPendingUpdate(prev => ({
-                              ...prev,
-                              relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, marriagePlace: e.target.value } : r)),
-                            }))}
-                          />
-                        </>
+                        );
+                      })}
+                      {reviewShowsPedigree(rel) && (
+                        <select
+                          aria-label="סוג קשר הורי (PEDI)"
+                          disabled={!rel.checked}
+                          value={rel.pedigree}
+                          onChange={e => setPendingUpdate(prev => ({
+                            ...prev,
+                            relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, pedigree: e.target.value } : r)),
+                          }))}
+                        >
+                          {PEDIGREE_TYPES.map(pt => (
+                            <option key={pt} value={pt}>{PEDIGREE_LABELS[pt] || pt}</option>
+                          ))}
+                        </select>
                       )}
-                      {(rel.engagementDate || rel.divorceDate) && (
-                        <>
-                          <input
-                            type="text"
-                            placeholder="תאריך אירוסים (ENGA)"
-                            disabled={!rel.checked}
-                            value={rel.engagementDate}
-                            onChange={e => setPendingUpdate(prev => ({
-                              ...prev,
-                              relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, engagementDate: e.target.value } : r)),
-                            }))}
-                          />
-                          <input
-                            type="text"
-                            placeholder="תאריך גירושים (DIV)"
-                            disabled={!rel.checked}
-                            value={rel.divorceDate}
-                            onChange={e => setPendingUpdate(prev => ({
-                              ...prev,
-                              relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, divorceDate: e.target.value } : r)),
-                            }))}
-                          />
-                        </>
-                      )}
-                      {relationCategory(rel.relation) === 'child' && spouseFamilyOptions.length > 1 && (
+                      {reviewShowsChildFamily(rel, spouseFamilyOptions) && (
                         <select
                           aria-label="הורה נוסף"
                           disabled={!rel.checked}
-                          value={rel.targetFamilyId}
+                          value={reviewedChildFamily(rel, spouseFamilyOptions)}
                           onChange={e => setPendingUpdate(prev => ({
                             ...prev,
                             relatives: prev.relatives.map((r, i) => (i === idx ? { ...r, targetFamilyId: e.target.value } : r)),
