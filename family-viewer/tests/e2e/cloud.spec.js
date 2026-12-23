@@ -143,3 +143,56 @@ for (const transition of ['lock', 'lock the standalone vault', 'logout', 'switch
     await expect(undo).toHaveCount(0);
   });
 }
+
+test('recovery unlock leaves no typed password after relocking', async ({ page, context }) => {
+  await mockCloud(context, state());
+  await page.goto('http://localhost:5173/anafim/');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'סגירה', exact: true }).click();
+  await page.locator((await page.locator('.mobile-bottom-nav').isVisible()) ? '.topbar-cloud-btn' : '.cloud-entry').click();
+
+  const password = dialog.getByLabel('סיסמת כספת', { exact: true });
+  await password.fill('synthetic-test-vault-password');
+  await dialog.getByLabel('אימות סיסמה', { exact: true }).fill('synthetic-test-vault-password');
+  await dialog.getByRole('button', { name: 'המשך למפתח השחזור' }).click();
+  const recovery = await dialog.locator('.cloud-recovery-code').innerText();
+  await dialog.getByRole('checkbox', { name: 'שמרתי את מפתח השחזור במקום בטוח' }).check();
+  await dialog.getByRole('button', { name: 'אישור והפעלת סנכרון מוצפן' }).click();
+
+  const lock = dialog.getByRole('button', { name: 'נעילה', exact: true });
+  await lock.click();
+  await password.fill('synthetic-test-vault-password');
+  await dialog.getByRole('button', { name: /שכחתם סיסמה/ }).click();
+  await dialog.getByLabel('מפתח שחזור', { exact: true }).fill(recovery);
+  await dialog.getByRole('button', { name: 'פתיחה באמצעות מפתח שחזור', exact: true }).click();
+  await lock.click();
+
+  await expect(password).toHaveValue('');
+  await expect(dialog.getByRole('button', { name: 'פתיחת הכספת', exact: true })).toBeDisabled();
+  await dialog.getByRole('button', { name: /שכחתם סיסמה/ }).click();
+  await expect(dialog.getByLabel('מפתח שחזור', { exact: true })).toHaveValue('');
+});
+
+test('switching accounts clears both unfinished vault creation fields', async ({ page, context }) => {
+  await mockCloud(context, state());
+  await page.goto('http://localhost:5173/anafim/');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'סגירה', exact: true }).click();
+  await page.locator((await page.locator('.mobile-bottom-nav').isVisible()) ? '.topbar-cloud-btn' : '.cloud-entry').click();
+
+  const password = dialog.getByLabel('סיסמת כספת', { exact: true });
+  const confirmation = dialog.getByLabel('אימות סיסמה', { exact: true });
+  await password.fill('first-account-test-password');
+  await confirmation.fill('first-account-test-password');
+  const next = session('22222222-3333-4444-8555-666666666666');
+  next.user.email = 'other@example.test';
+  await page.evaluate(nextSession => {
+    const channel = new BroadcastChannel('anafim-auth-unit-cloud.invalid');
+    channel.postMessage({ event: 'SIGNED_IN', session: nextSession });
+    channel.close();
+  }, next);
+
+  await expect(dialog.getByText(next.user.email)).toBeVisible();
+  await expect(password).toHaveValue('');
+  await expect(confirmation).toHaveValue('');
+});

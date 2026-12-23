@@ -280,17 +280,24 @@ export default function CloudAccess({
     }
   };
 
+  const clearCredentialInputs = () => {
+    setVaultPassword('');
+    setVaultPassword2('');
+    setUnlockPassword('');
+    setRecoveryInput('');
+    setShowRecovery(false);
+  };
+
   const wipe = (clearView = true) => {
     epochRef.current++;
     keyRef.current = null;
     pendingRef.current = null;
     baselineRef.current = null;
+    clearCredentialInputs();
     setRecovery('');
-    setRecoveryInput('');
     setRecoverySaved(false);
     setRecoveryCopied(false);
     setHistory([]);
-    setShowRecovery(false);
     setShowHistory(false);
     setConfirmAction(null);
     if (clearView) propsRef.current.onClear();
@@ -340,7 +347,10 @@ export default function CloudAccess({
     const applySession = session => {
       const nextUser = session?.user || null;
       const nextUserId = nextUser?.id || null;
-      if (sessionUserId !== nextUserId) propsRef.current.onClearUndo();
+      if (sessionUserId !== nextUserId) {
+        clearCredentialInputs();
+        propsRef.current.onClearUndo();
+      }
       sessionUserId = nextUserId;
       setUser(nextUser);
     };
@@ -726,21 +736,25 @@ export default function CloudAccess({
     });
 
   async function finishUnlock(stamp, key) {
-    const latest = await gatewayRef.current.head();
-    assertEpoch(stamp);
-    if (!latest || latest.vault_id !== headRef.current?.vault_id) {
-      keyRef.current = null;
-      updateHead(latest);
-      setPhase(latest ? 'locked' : 'needs-create');
-      throw new Error('הכספת השתנתה בזמן שהייתה נעולה. יש לפתוח את הכספת המעודכנת.');
+    try {
+      const latest = await gatewayRef.current.head();
+      assertEpoch(stamp);
+      if (!latest || latest.vault_id !== headRef.current?.vault_id) {
+        keyRef.current = null;
+        updateHead(latest);
+        setPhase(latest ? 'locked' : 'needs-create');
+        throw new Error('הכספת השתנתה בזמן שהייתה נעולה. יש לפתוח את הכספת המעודכנת.');
+      }
+      keyRef.current = key;
+      if (rememberDeviceRef.current) {
+        await saveDeviceVaultKey(user.id, latest.vault_id, key);
+      } else {
+        await clearDeviceVaultState(user.id, latest.vault_id);
+      }
+      await readChoice(stamp, latest);
+    } finally {
+      if (stamp === epochRef.current) clearCredentialInputs();
     }
-    keyRef.current = key;
-    if (rememberDeviceRef.current) {
-      await saveDeviceVaultKey(user.id, latest.vault_id, key);
-    } else {
-      await clearDeviceVaultState(user.id, latest.vault_id);
-    }
-    await readChoice(stamp, latest);
   }
 
   const unlockPasskey = () =>
@@ -757,8 +771,6 @@ export default function CloudAccess({
     task(async stamp => {
       const key = await unlockWithRecovery(headRef.current.envelope, user.id, recoveryInput);
       assertEpoch(stamp);
-      setRecoveryInput('');
-      setShowRecovery(false);
       await finishUnlock(stamp, key);
     });
 
@@ -766,7 +778,6 @@ export default function CloudAccess({
     task(async stamp => {
       const key = await unlockWithPassword(headRef.current.envelope, user.id, unlockPassword);
       assertEpoch(stamp);
-      setUnlockPassword('');
       await finishUnlock(stamp, key);
     });
 
