@@ -8,6 +8,7 @@
  * {
  *   version: 1,
  *   source: 'anafim' | 'genea-net' | ...
+ *   bundleId?: string, // Anafim saved tree ID
  *   exportedAt: ISO string,
  *   filename: string,
  *   encoding: string,
@@ -20,7 +21,7 @@ export const SHARED_KEY = 'baobab:shared:export:v1';
 export const SHARED_VERSION = 1;
 
 /**
- * @param {{ source: string, filename?: string, gedcom: string, encoding?: string, meta?: object }} opts
+ * @param {{ source: string, bundleId?: string, filename?: string, gedcom: string, encoding?: string, meta?: object }} opts
  */
 export function saveSharedExport(opts) {
   if (!opts || typeof opts.gedcom !== 'string' || !opts.gedcom.trim()) {
@@ -29,6 +30,7 @@ export function saveSharedExport(opts) {
   const payload = {
     version: SHARED_VERSION,
     source: opts.source || 'unknown',
+    bundleId: opts.bundleId,
     exportedAt: new Date().toISOString(),
     filename: opts.filename || 'family.ged',
     encoding: opts.encoding || 'utf-8',
@@ -44,17 +46,36 @@ export function saveSharedExport(opts) {
   return payload;
 }
 
-/** @returns {null | { version: number, source: string, exportedAt: string, filename: string, encoding: string, gedcom: string, meta: object }} */
+function readSharedExport() {
+  const raw = localStorage.getItem(SHARED_KEY);
+  if (!raw) return null;
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!data || data.version !== SHARED_VERSION || typeof data.gedcom !== 'string') return null;
+  return data;
+}
+
+/** @returns {null | { version: number, source: string, bundleId?: string, exportedAt: string, filename: string, encoding: string, gedcom: string, meta: object }} */
 export function loadSharedExport() {
   try {
-    const raw = localStorage.getItem(SHARED_KEY);
-    if (!raw) return null;
-    const data = JSON.parse(raw);
-    if (!data || data.version !== SHARED_VERSION || typeof data.gedcom !== 'string') return null;
-    return data;
+    return readSharedExport();
   } catch (err) {
     console.error('baobab shared load failed:', err);
     return null;
+  }
+}
+
+export function clearSharedExportForBundle(bundleId, savedFile) {
+  const shared = readSharedExport();
+  if (shared?.source !== 'anafim') return;
+  // Older exports have no ID. Match the saved content as well as the name.
+  if (shared.bundleId != null ? shared.bundleId === bundleId
+    : savedFile && shared.filename === savedFile.filename && shared.gedcom === savedFile.raw) {
+    localStorage.removeItem(SHARED_KEY);
   }
 }
 

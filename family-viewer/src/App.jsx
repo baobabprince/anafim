@@ -7,7 +7,7 @@ const CloudAccess = lazy(() => import('./CloudAccess.jsx'));
 import { DEMO_TEXT, DEMO_ROOT } from './demo.js';
 import { DEMO_PHOTOS } from './demo-photos.js';
 import { importGedcomFile, MAX_FILE_BYTES } from './import-gedcom.js';
-import { saveSharedExport, loadSharedExport, clearSharedExport, hasSharedExport, formatSharedSummary } from './baobab-shared-storage.js';
+import { saveSharedExport, loadSharedExport, clearSharedExport, clearSharedExportForBundle, hasSharedExport, formatSharedSummary } from './baobab-shared-storage.js';
 import { parseGedcom, parseGedcomAsync, getRelations, formatDate, lifeLabel, initials, normalize, getYear, pedigreeLabel } from './gedcom.js';
 import { isWindowAiAvailable } from './ai-service.js';
 import { useI18n } from './i18n/I18nContext.jsx';
@@ -27,6 +27,7 @@ function pushToBaobabShared(bundle) {
   try {
     saveSharedExport({
       source: 'anafim',
+      bundleId: bundle.remembered ? bundle.id : bundle.sharedBundleId,
       filename: bundle.filename || 'family.ged',
       gedcom: bundle.raw,
       encoding: bundle.encoding || 'utf-8',
@@ -48,6 +49,7 @@ function loadFromBaobabShared(onImport) {
     const data = parseGedcom(shared.gedcom);
     const bundle = {
       id: 'shared-' + Date.now(),
+      sharedBundleId: shared.source === 'anafim' ? shared.bundleId : undefined,
       data,
       raw: shared.gedcom,
       filename: shared.filename || 'shared.ged',
@@ -1436,6 +1438,7 @@ export default function App() {
       const targetId = fileIdToForget || bundle.id;
       if (targetId && targetId !== 'demo') {
         await deleteBundlePhotos(targetId);
+        clearSharedExportForBundle(targetId, savedFiles.find(file => file.id === targetId));
         const remaining = await deleteStoredFile(targetId);
         setSavedFiles(remaining);
         if (bundle.id === targetId) {
@@ -1461,7 +1464,7 @@ export default function App() {
         setBundle(b => ({...b, remembered: false}));
         setToast('העותק השמור נמחק מהמכשיר. האילן פתוח עד סגירת העמוד.');
       }
-    } catch (error) { console.error('Failed to remove saved family photos:', error); setToast(`לא ניתן למחוק את הקובץ או את תמונותיו מהמכשיר. ${error.message}`); }
+    } catch (error) { console.error('Failed to remove saved tree data:', error); setToast(`לא ניתן למחוק את כל נתוני האילן מהמכשיר. ${error.message}`); }
   };
   const applyCloudSnapshot = async (snapshot,options={}) => {
     const allowed=()=>!options.shouldApply || options.shouldApply();
