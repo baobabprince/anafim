@@ -296,11 +296,18 @@ export default function CloudAccess({
     if (clearView) propsRef.current.onClear();
   };
 
-  const lock = () => {
-    clearDeviceVaultState(userIdRef.current, headRef.current?.vault_id);
+  const lock = async (successNotice = t('cloud.deviceLocked')) => {
+    const cleanup = clearDeviceVaultState(userIdRef.current, headRef.current?.vault_id);
     wipe();
+    const stamp = epochRef.current;
     setPhase(headRef.current ? 'locked' : 'needs-create');
-    setNotice('הכספת ננעלה והמפתח הוסר מהמכשיר. לפתיחה מחדש יש להקליד סיסמה.');
+    setError('');
+    setNotice('');
+    const result = await cleanup;
+    if (epochRef.current !== stamp || keyRef.current) return;
+    if (!result.restoreBlocked) setError(t('cloud.deviceLockFailed'));
+    else if (!result.removed) setError(t('cloud.deviceLockCleanupFailed'));
+    else if (successNotice) setNotice(successNotice);
   };
 
   async function task(operation) {
@@ -527,10 +534,9 @@ export default function CloudAccess({
       const latest = await gatewayRef.current.head();
       assertEpoch(stamp);
       if (!latest) {
-        lock();
+        lock(t('cloud.deletedClosed'));
         updateHead(null);
         setPhase('needs-create');
-        setNotice(t('cloud.deletedClosed'));
         return;
       }
       if (latest.revision_id === headRef.current?.revision_id) {
@@ -542,7 +548,7 @@ export default function CloudAccess({
         return;
       }
       if (latest.vault_id !== headRef.current?.vault_id || latest.generation < headRef.current?.generation) {
-        lock();
+        lock(null);
         setError(t('cloud.identityChanged'));
         updateHead(latest);
         return;
@@ -789,10 +795,9 @@ export default function CloudAccess({
       const latest = await gatewayRef.current.head();
       assertEpoch(stamp);
       if (!latest) {
-        lock();
+        lock(t('cloud.deletedClosed'));
         updateHead(null);
         setPhase('needs-create');
-        setNotice(t('cloud.deletedClosed'));
         return;
       }
       validateEnvelope(latest.envelope, user.id);
@@ -1377,7 +1382,7 @@ export default function CloudAccess({
                   <RefreshCw size={16} />
                   סנכרון עכשיו
                 </button>
-                <button type="button" className="button button-white" disabled={busy} onClick={lock}>
+                <button type="button" className="button button-white" disabled={busy} onClick={() => lock()}>
                   <LockKeyhole size={16} />
                   {t('cloud.lock')}
                 </button>

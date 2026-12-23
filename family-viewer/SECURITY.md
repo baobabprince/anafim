@@ -13,7 +13,13 @@ The intended confidentiality guarantee is that reading the application database,
 - The current UI creates a password-based wrap using PBKDF2-SHA-256 with a random salt and 310,000 iterations, followed by HKDF-SHA-256 and AES-GCM key wrapping. A vault password must be at least eight characters; users should choose a strong unique password.
 - An optional credential-scoped WebAuthn PRF result is input to HKDF-SHA-256 with a fresh salt and purpose-bound context. The resulting AES-GCM key-encryption key wraps the DEK. The current UI can add a Passkey after the vault has been unlocked.
 - A second DEK wrap uses an independently random 256-bit recovery secret and HKDF. The user receives a checksummed recovery code. Neither the recovery code, PRF output nor raw DEK is uploaded.
-- The DEK is an extractable CryptoKey while unlocked because new independent wraps must be supported. It remains in browser memory only; it is not serialized into localStorage, IndexedDB or Supabase. Lock removes application references. JavaScript/OS memory erasure cannot be guaranteed.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:0a3c1e0fda4befa0333db5236b551db3c359188763ed3d6becd2506c93e187d6 -->
+
+- The DEK is an extractable CryptoKey while unlocked because new independent wraps must be supported. When this device is set to remember the vault, the app stores the key object in IndexedDB and may store an encrypted snapshot there. Automatic restore requires a matching localStorage marker; the marker contains no key material. Manual lock clears application references and removes the marker before attempting storage cleanup. A key saved by an older build requires a fresh unlock. JavaScript/OS memory erasure cannot be guaranteed.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - The PRF output/recovery temporary byte arrays are overwritten after wrapping/unwrapping where practical. This does not eliminate all possible engine copies.
 - Data snapshots contain the raw GEDCOM, filename, original-decoding label, optional selected person and save time. They are optionally compressed and then encrypted with AES-256-GCM, fresh 96-bit random IVs and a 128-bit authentication tag.
 - AAD binds schema/version, owner UUID, vault UUID, random revision UUID and payload encoding. Key-wrap AAD additionally binds wrap identity, method, credential ID and RP domain.

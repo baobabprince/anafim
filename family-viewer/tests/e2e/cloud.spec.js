@@ -13,7 +13,7 @@ async function mockCloud(context,state,authenticated=true){
   if(path==='/auth/v1/user')return json(session().user);
   if(path==='/auth/v1/logout')return json({});
   if(path==='/auth/v1/authorize'){state.authorize=req.url();return route.fulfill({status:200,headers,contentType:'text/html',body:'OAuth redirect contract reached; no real Google service used.'});}
-  if(path==='/rest/v1/anafim_vault_heads')return json(state.head?[state.head]:[]);
+  if(path==='/rest/v1/anafim_vault_heads')return state.failHead ? json({message:'Unavailable'},500) : json(state.head?[state.head]:[]);
   if(path==='/rest/v1/anafim_vault_versions')return json([...state.versions].reverse());
   const object=path.match(/\/storage\/v1\/object\/(?:authenticated\/)?anafim-vaults\/(.+)$/);
   if(object&&req.method()==='POST'){
@@ -61,6 +61,79 @@ test('a real browser PRF creates a vault, requires saved recovery, locks, recove
  await importFamily(page,'שלישיתסודית');await expect.poll(()=>s.head.generation).toBe(3);await p2.evaluate(()=>window.dispatchEvent(new Event('online')));await expect(p2.locator('.cloud-strip strong')).toContainText('נדרשת בחירת גרסה');await expect(p2.locator('.focus-card h2')).toContainText('מקומיתשנייה');
  for(const bytes of s.objects.values()){const str=bytes.toString('utf8');expect(str).not.toContain('ראשונהסודית');expect(str).not.toContain('private.ged');expect(str).not.toContain(code);}
  expect(JSON.stringify(s.manifests)).not.toContain('משפחתבדיקה');expect(JSON.stringify(s.manifests)).not.toContain('private.ged');expect(JSON.stringify(s.manifests)).not.toContain(code);await second.close();
+});
+
+test('manual lock blocks online and offline restore after device storage deletion aborts', async ({ page, context }) => {
+  const remote = state();
+  await mockCloud(context, remote);
+  await page.goto('http://localhost:5173/anafim/');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'סגירה', exact: true }).click();
+  await importFamily(page, 'RememberedPrivate');
+  const heading = page.locator('.focus-card h2');
+  const openCloud = () => page.locator('.cloud-entry:visible, .topbar-cloud-btn:visible').first().click();
+  const password = 'synthetic-test-vault-password';
+  await openCloud();
+  await dialog.getByLabel('סיסמת כספת', { exact: true }).fill(password);
+  await dialog.getByLabel('אימות סיסמה', { exact: true }).fill(password);
+  await dialog.getByRole('button', { name: 'המשך למפתח השחזור' }).click();
+  await dialog.getByRole('checkbox', { name: 'שמרתי את מפתח השחזור במקום בטוח' }).check();
+  await dialog.getByRole('button', { name: 'אישור והפעלת סנכרון מוצפן' }).click();
+  await expect(dialog.getByRole('button', { name: 'נעילה', exact: true })).toBeEnabled();
+
+  // Confirm the remembered key and cache can restore the vault before revocation.
+  remote.failHead = true;
+  await page.reload();
+  await expect(heading).toContainText('RememberedPrivate');
+
+  await page.evaluate(() => {
+    const remove = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (...args) {
+      const request = remove.apply(this, args);
+      if (this.transaction.db.name === 'anafim-vault-device-v1') this.transaction.abort();
+      return request;
+    };
+  });
+  await openCloud();
+  await dialog.getByRole('button', { name: 'נעילה', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText('לא הצליח להסיר');
+  await expect(heading).not.toContainText('RememberedPrivate');
+  // Both transactions really rolled back; check the IndexedDB records independently.
+  expect(await page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('anafim-vault-device-v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await Promise.all(['keys', 'cache'].map(store => new Promise((resolve, reject) => {
+        const request = db.transaction(store).objectStore(store).count();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      })));
+    } finally {
+      db.close();
+    }
+  })).toEqual([1, 1]);
+
+  await page.reload();
+  await dialog.getByRole('button', { name: 'סגירה', exact: true }).click();
+  await openCloud();
+  await expect(dialog.getByRole('button', { name: 'ניסיון חיבור נוסף', exact: true })).toBeVisible();
+  await expect(heading).not.toContainText('RememberedPrivate');
+  remote.failHead = false;
+  await page.reload();
+  const upload = dialog.getByRole('button', { name: 'סגירה', exact: true });
+  await upload.click();
+  await openCloud();
+  await expect(dialog.getByLabel('סיסמת כספת', { exact: true })).toBeVisible();
+  await expect(heading).not.toContainText('RememberedPrivate');
+
+  await dialog.getByLabel('סיסמת כספת', { exact: true }).fill(password);
+  await dialog.getByRole('button', { name: 'פתיחת הכספת', exact: true }).click();
+  await expect(heading).toContainText('RememberedPrivate');
+  await page.reload();
+  await expect(heading).toContainText('RememberedPrivate');
 });
 
 test('a passkey without PRF never downgrades to Google ID encryption or uploads data',async({page,context})=>{

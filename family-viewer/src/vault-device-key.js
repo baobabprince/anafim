@@ -6,15 +6,15 @@
  *   (never serialized to localStorage or sessionStorage, never sent to any server).
  * - Optionally caches the latest snapshot encrypted with that same AES-GCM CryptoKey
  *   for instant and offline mobile startup.
- * - Explicitly locking, logging out, erasing the vault, or disabling the setting
- *   immediately deletes all stored device keys and encrypted caches.
+ * - Startup requires a matching restore marker in localStorage. Cleanup revokes
+ *   that marker before attempting to delete the device key and encrypted cache.
  */
 
 const DB_NAME = 'anafim-vault-device-v1';
 const KEY_STORE = 'keys';
 const CACHE_STORE = 'cache';
 const REMEMBER_PREF_KEY = 'anafim-vault-remember-pref-v1';
-const HAS_KEY_FLAG = 'anafim-vault-has-device-key-v1';
+const RESTORE_PREFIX = 'anafim-vault-restore-v1:';
 
 const te = new TextEncoder();
 const td = new TextDecoder('utf-8', { fatal: true });
@@ -45,19 +45,26 @@ export function saveRememberDevicePref(enabled) {
 /** Fast synchronous check on initial render so returning vault users are not shown UploadDialog. */
 export function hasRememberedVaultSync() {
   try {
-    return safeStorage()?.getItem(HAS_KEY_FLAG) === '1';
+    return restoreMarkers(safeStorage()).length > 0;
   } catch {
     return false;
   }
 }
 
-function setHasKeyFlag(present) {
-  try {
-    const store = safeStorage();
-    if (!store) return;
-    if (present) store.setItem(HAS_KEY_FLAG, '1');
-    else store.removeItem(HAS_KEY_FLAG);
-  } catch {}
+function restoreMarkers(storage) {
+  if (!storage) return [];
+  const markers = [];
+  for (let i = 0; i < storage.length; i++) {
+    const name = storage.key(i);
+    if (name?.startsWith(RESTORE_PREFIX)) markers.push(name);
+  }
+  return markers;
+}
+
+function canRestore(rec) {
+  // Older records and unavailable storage both require a fresh unlock.
+  return !!rec?.key && !!rec.restoreId &&
+    safeStorage()?.getItem(RESTORE_PREFIX + rec.id) === rec.restoreId;
 }
 
 function openDb() {
@@ -123,16 +130,22 @@ function withStore(storeName, mode, fn) {
 export async function saveDeviceVaultKey(userId, vaultId, key) {
   if (!userId || !vaultId || !key) return false;
   try {
+    const storage = safeStorage();
+    if (!storage) return false;
+    const id = recordId(userId, vaultId);
+    const restoreId = crypto.randomUUID();
+    // Do not publish a marker after an awaited write: a lock may have revoked it.
+    storage.setItem(RESTORE_PREFIX + id, restoreId);
     await withStore(KEY_STORE, 'readwrite', store =>
       store.put({
-        id: recordId(userId, vaultId),
+        id,
+        restoreId,
         userId,
         vaultId,
         key,
         savedAt: new Date().toISOString(),
       })
     );
-    setHasKeyFlag(true);
     return true;
   } catch {
     return false;
@@ -144,7 +157,7 @@ export async function loadDeviceVaultKey(userId, vaultId) {
   if (!userId || !vaultId) return null;
   try {
     const rec = await withStore(KEY_STORE, 'readonly', store => store.get(recordId(userId, vaultId)));
-    return rec?.key || null;
+    return canRestore(rec) ? rec.key : null;
   } catch {
     return null;
   }
@@ -209,10 +222,10 @@ export async function loadAnyDeviceVaultForUser(userId) {
   if (!userId) return null;
   try {
     const keys = await withStore(KEY_STORE, 'readonly', store => store.getAll());
-    const rec = Array.isArray(keys) ? keys.find(r => r.userId === userId && r.key) : null;
+    const rec = Array.isArray(keys) ? keys.find(r => r.userId === userId && canRestore(r)) : null;
     if (!rec) return null;
     const cached = await loadDeviceVaultCache(userId, rec.vaultId, rec.key);
-    if (!cached) return null;
+    if (!cached || !canRestore(rec)) return null;
     return { key: rec.key, head: cached.head, payload: cached.payload };
   } catch {
     return null;
@@ -221,20 +234,29 @@ export async function loadAnyDeviceVaultForUser(userId) {
 
 /** Delete stored device keys and encrypted caches (for a specific user/vault or all). */
 export async function clearDeviceVaultState(userId = null, vaultId = null) {
-  if (!userId) setHasKeyFlag(false);
+  const id = userId && vaultId ? recordId(userId, vaultId) : null;
+  let revoked = false;
   try {
-    if (userId && vaultId) {
-      const id = recordId(userId, vaultId);
-      await withStore(KEY_STORE, 'readwrite', store => store.delete(id));
-      await withStore(CACHE_STORE, 'readwrite', store => store.delete(id));
-      const remaining = await withStore(KEY_STORE, 'readonly', store => store.getAll());
-      if (!Array.isArray(remaining) || remaining.length === 0) setHasKeyFlag(false);
-      return;
+    const storage = safeStorage();
+    if (storage) {
+      const markers = id ? [RESTORE_PREFIX + id] : restoreMarkers(storage);
+      for (const marker of markers) storage.removeItem(marker);
+      revoked = true;
     }
-    await withStore(KEY_STORE, 'readwrite', store => store.clear());
-    await withStore(CACHE_STORE, 'readwrite', store => store.clear());
-    setHasKeyFlag(false);
   } catch {
-    setHasKeyFlag(false);
+    // Still try to remove the key if the independent revocation write failed.
   }
+
+  let keyRemoved = false;
+  let cacheRemoved = false;
+  const remove = store => id ? store.delete(id) : store.clear();
+  try {
+    await withStore(KEY_STORE, 'readwrite', remove);
+    keyRemoved = true;
+  } catch {}
+  try {
+    await withStore(CACHE_STORE, 'readwrite', remove);
+    cacheRemoved = true;
+  } catch {}
+  return { restoreBlocked: revoked || keyRemoved, removed: keyRemoved && cacheRemoved };
 }
