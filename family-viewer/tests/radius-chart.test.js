@@ -43,6 +43,7 @@ test('radius graph includes ancestors and descendants together within the radius
   assert.equal(r2.mode, 'radius');
   assert.equal(r2.radius, 2);
   assert.equal(r2.distances.get('@I4@'), 1);
+  assert.ok(!r2.distances.has('@I21@')); // Traversal stops at the chart radius.
   // Families link at least two visible people.
   assert.ok(r2.families.has('@F1@'));
   assert.ok(r2.families.has('@F4@'));
@@ -68,6 +69,14 @@ test('half-siblings are distance 1, aunts/uncles 2 and cousins 3', () => {
   const r2 = buildRadiusGraph(data, '@C@', { radius: 2 });
   assert.ok(r2.people.has('@U@'));
   assert.ok(!r2.people.has('@K@'));
+});
+
+test('radius mode distinguishes disconnected families and children without a shared parent', () => {
+  const data = parseGedcom(wrap(`0 @A@ INDI\n1 NAME Focus\n0 @B@ INDI\n1 NAME Other\n0 @P@ INDI\n1 NAME Parent\n0 @C@ INDI\n1 NAME Child\n0 @D@ INDI\n1 NAME Sibling\n0 @UNKNOWN@ FAM\n1 CHIL @A@\n1 CHIL @B@\n0 @OTHER@ FAM\n1 HUSB @P@\n1 CHIL @C@\n1 CHIL @D@`));
+  const model = buildRadiusGraph(data, '@A@', { radius: 6 });
+  assert.deepEqual([...model.distances], [['@A@', 0]]);
+  assert.equal(model.families.size, 0);
+  assert.equal(buildRadiusGraph(data, '@C@', { radius: 1 }).distances.get('@D@'), 1);
 });
 
 test('radius SVG shows title, subtitle and distance attributes without badges, and renders', () => {
