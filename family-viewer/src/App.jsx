@@ -1,9 +1,9 @@
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Network, UsersRound, Upload, Search, ChevronDown, ChevronLeft, ChevronRight, ArrowUpLeft, FileText, ShieldCheck, X, Menu, MapPin, CalendarDays, BriefcaseBusiness, Heart, GitFork, HelpCircle, Printer, Download, Share2, Mail, Check, AlertTriangle, LoaderCircle, Home, Layers3, Leaf, Sprout, LockKeyhole, Info, RotateCcw, Baby, Flower2, CornerDownLeft, MousePointer2, ArrowRight, ArrowLeft, Clock3, Wrench, ImagePlus, Cloud } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import FamilyView from './FamilyExperience.jsx';
 import PedigreeDialog from './PedigreeDialog.jsx';
-import CloudAccess from './CloudAccess.jsx';
+const CloudAccess = lazy(() => import('./CloudAccess.jsx'));
 import { DEMO_TEXT, DEMO_ROOT } from './demo.js';
 import { DEMO_PHOTOS } from './demo-photos.js';
 import { importGedcomFile, MAX_FILE_BYTES } from './import-gedcom.js';
@@ -1531,6 +1531,7 @@ export default function App() {
         </div>
         <div className="sidebar-privacy"><ShieldCheck size={14}/><span>{t('nav.privacyLine')}</span></div>
         <div className="sidebar-cloud sidebar-cloud-secondary">
+          <Suspense fallback={null}>
           <CloudAccess
             Dialog={Dialog}
             bundle={bundle}
@@ -1545,6 +1546,7 @@ export default function App() {
             onToast={setToast}
             onStatusChange={setCloudStatus}
           />
+          </Suspense>
         </div>
       </aside>
       <main className="main-content" id="main-content">
