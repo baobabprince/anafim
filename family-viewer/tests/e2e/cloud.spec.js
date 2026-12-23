@@ -91,9 +91,9 @@ for (const transition of ['lock', 'lock the standalone vault', 'logout', 'switch
       await page.locator(mobile && !standalone ? '.topbar-cloud-btn' : '.cloud-entry').click();
     };
     const dialog = page.getByRole('dialog');
+    const password = 'synthetic-test-vault-password';
     if (transition !== 'replace tree') {
       await openCloud();
-      const password = 'synthetic-test-vault-password';
       await dialog.getByLabel('סיסמת כספת', { exact: true }).fill(password);
       await dialog.getByLabel('אימות סיסמה', { exact: true }).fill(password);
       await dialog.getByRole('button', { name: 'המשך למפתח השחזור' }).click();
@@ -141,5 +141,14 @@ for (const transition of ['lock', 'lock the standalone vault', 'logout', 'switch
       await expect(heading).toHaveText(demoName);
     }
     await expect(undo).toHaveCount(0);
+
+    if (standalone) {
+      await openCloud();
+      await dialog.getByLabel('סיסמת כספת', { exact: true }).fill(password);
+      await dialog.getByRole('button', { name: 'פתיחת הכספת', exact: true }).click();
+      // Autosync can save a later revision before lock; every revision uses this fixture surname.
+      await expect(heading).toContainText('משפחתבדיקה');
+      expect(await page.evaluate(() => localStorage.getItem('baobab:shared:export:v1'))).toBeNull();
+    }
   });
 }

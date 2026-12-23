@@ -22,8 +22,12 @@ import { acquireBodyScrollLock, forceUnlockBodyScroll, syncBodyScrollLock, resto
 const STORAGE_FILES_KEY = 'anafim-saved-files-v1';
 const STORAGE_ACTIVE_ID_KEY = 'anafim-active-file-id-v1';
 
-function pushToBaobabShared(bundle) {
-  if (!bundle || bundle.isDemo || !bundle.raw) return;
+function openBaobabTool(bundle, url, label, onToast, t) {
+  if (!bundle?.raw || bundle.isDemo) return false;
+  if (bundle.remembered !== true) {
+    onToast?.(t('tools.sessionOnly'));
+    return false;
+  }
   try {
     saveSharedExport({
       source: 'anafim',
@@ -31,14 +35,20 @@ function pushToBaobabShared(bundle) {
       gedcom: bundle.raw,
       encoding: bundle.encoding || 'utf-8',
       meta: {
+        fileId: bundle.id,
         personCount: bundle.data?.stats?.people,
         familyCount: bundle.data?.stats?.families,
         title: bundle.filename,
       },
     });
-  } catch (err) {
-    console.warn('baobab shared save skipped', err);
+  } catch {
+    onToast?.('לא ניתן לשמור לשיתוף');
+    return false;
   }
+  const sep = url.includes('?') ? '&' : '?';
+  window.open(url + sep + 'baobab=shared', '_blank', 'noopener,noreferrer');
+  onToast?.('נפתח: ' + label);
+  return true;
 }
 
 function loadFromBaobabShared(onImport) {
@@ -566,21 +576,7 @@ function FileView({bundle, savedFiles, onUpload, onDownload, onDemo, onForget, o
     },
   ];
 
-  const openTool = (url, label) => {
-    if (!canShare) {
-      onToast?.(bundle?.isDemo ? 'במשפחת ההדגמה אין קובץ לייצוא' : 'אין קובץ GEDCOM פתוח');
-      return;
-    }
-    try {
-      pushToBaobabShared(bundle);
-    } catch (err) {
-      onToast?.('לא ניתן לשמור לשיתוף');
-      return;
-    }
-    const sep = url.includes('?') ? '&' : '?';
-    window.open(url + sep + 'baobab=shared', '_blank', 'noopener,noreferrer');
-    onToast?.('נפתח: ' + label);
-  };
+  const openTool = (url, label) => openBaobabTool(bundle, url, label, onToast, t);
 
   const encodingLabel = (() => {
     if (!bundle.encodingInfo) return null;
@@ -713,7 +709,7 @@ function FileView({bundle, savedFiles, onUpload, onDownload, onDemo, onForget, o
       <div className="file-tools-section">
         <div className="file-tools-heading">
           <h3>{t('tools.advanced')}</h3>
-          <p>פתיחה בכלים אחרים עם אותו אילן · הנתונים נשארים במכשיר</p>
+          <p>{canShare && !bundle.remembered ? t('tools.sessionOnly') : t('tools.hubTitle')}</p>
         </div>
         <div className="file-tools-grid">
           {analysisTools.map(({ id, title, desc, url, Icon }) => (
@@ -881,20 +877,7 @@ function FileView({bundle, savedFiles, onUpload, onDownload, onDemo, onForget, o
 function ToolsDialog({onClose, bundle, onToast }) {
   const { t } = useI18n();
   const openTool = (url, label) => {
-    if (!bundle?.raw) {
-      onToast?.('אין קובץ GEDCOM פתוח להעברה');
-      return;
-    }
-    try {
-      pushToBaobabShared(bundle);
-    } catch (err) {
-      onToast?.('לא ניתן לשמור לשיתוף (זיכרון מלא?)');
-      return;
-    }
-    const sep = url.includes('?') ? '&' : '?';
-    window.open(url + sep + 'baobab=shared', '_blank', 'noopener,noreferrer');
-    onToast?.('נפתח: ' + label + ' · הנתונים הועברו');
-    onClose?.();
+    if (openBaobabTool(bundle, url, label, onToast, t)) onClose?.();
   };
 
   const tools = [
@@ -931,7 +914,7 @@ function ToolsDialog({onClose, bundle, onToast }) {
   return (
     <Dialog
       title="ניתוח מתקדם"
-      subtitle="העברת האילן הנוכחי לכלים אחרים בלחיצה · הנתונים נשארים במכשיר"
+      subtitle={bundle?.remembered ? t('tools.hubTitle') : t('tools.sessionOnly')}
       onClose={onClose}
       className="tools-dialog"
     >
@@ -952,7 +935,7 @@ function ToolsDialog({onClose, bundle, onToast }) {
               color: '#29392f',
             }}
             onClick={() => openTool(tool.url, tool.title)}
-            disabled={!bundle?.raw}
+            disabled={!bundle?.raw || bundle.isDemo}
           >
             <span style={{ flex: 1 }}>
               <strong style={{ display: 'block', fontSize: 14, marginBottom: 4 }}>{tool.title}</strong>
@@ -963,7 +946,6 @@ function ToolsDialog({onClose, bundle, onToast }) {
         ))}
       </div>
       <p style={{ fontSize: 11, color: '#82877e', marginTop: 14, lineHeight: 1.5 }}>
-        הלחיצה שומרת את ה־GEDCOM ב־localStorage המשותף ופותחת את הכלי בחלון חדש.
         אם הכלי לא טוען אוטומטית — לחצו שם על «{t('upload.loadShared')}».
       </p>
     </Dialog>
@@ -1007,20 +989,7 @@ function SidebarToolsMenu({ bundle, onDownload, onToast, closeMobileMenu }) {
   ];
 
   const openTool = (url, label) => {
-    if (!canShare) {
-      onToast?.(bundle?.isDemo ? 'במשפחת ההדגמה אין קובץ לייצוא' : 'אין קובץ GEDCOM פתוח');
-      return;
-    }
-    try {
-      pushToBaobabShared(bundle);
-    } catch (err) {
-      onToast?.('לא ניתן לשמור לשיתוף');
-      return;
-    }
-    const sep = url.includes('?') ? '&' : '?';
-    window.open(url + sep + 'baobab=shared', '_blank', 'noopener,noreferrer');
-    onToast?.('נפתח: ' + label);
-    closeMobileMenu?.();
+    if (openBaobabTool(bundle, url, label, onToast, t)) closeMobileMenu?.();
   };
 
   const handlePrint = () => {
@@ -1050,6 +1019,7 @@ function SidebarToolsMenu({ bundle, onDownload, onToast, closeMobileMenu }) {
       {open && (
         <div id="sidebar-tools-submenu" className="sidebar-submenu" role="region" aria-label={t('nav.toolsMenu')}>
           <div className="submenu-section-title">{t('tools.analysis')}</div>
+          {canShare && <p className="field-hint">{t(bundle.remembered ? 'tools.hubTitle' : 'tools.sessionOnly')}</p>}
           {analysisTools.map(({ id, title, desc, url, Icon }) => (
             <button
               key={id}
@@ -1240,7 +1210,6 @@ export default function App() {
 
       if (!bundle.isDemo && bundle.remembered) {
         saveStoredFile(nextBundle).then(refreshSavedFiles).catch(() => {});
-        pushToBaobabShared(nextBundle);
       }
 
       setBundle(nextBundle);
@@ -1265,7 +1234,6 @@ export default function App() {
 
     if (!bundle.isDemo && bundle.remembered) {
       saveStoredFile(restoredBundle).then(refreshSavedFiles).catch(() => {});
-      pushToBaobabShared(restoredBundle);
     }
 
     setBundle(restoredBundle);
@@ -1347,7 +1315,6 @@ export default function App() {
     else {
       setToast(result.isDemo ? 'נעים להכיר את משפחת לוין. כל הפרטים בדויים.' : `ברוכים הבאים! ${number(result.data.stats.people)} אנשים מחכים לכם באילן.`);
     }
-    if (!(next.remembered && !result.remembered) && !result.isDemo) pushToBaobabShared(result);
   };
 
   const loadSavedFile = async (fileItem) => {
@@ -1437,6 +1404,8 @@ export default function App() {
       if (targetId && targetId !== 'demo') {
         await deleteBundlePhotos(targetId);
         const remaining = await deleteStoredFile(targetId);
+        const shared = loadSharedExport();
+        if (shared?.source === 'anafim' && shared.meta?.fileId === targetId) clearSharedExport();
         setSavedFiles(remaining);
         if (bundle.id === targetId) {
           if (remaining.length > 0) {
