@@ -10,7 +10,7 @@ import {
   createPosterTileSvgs,
   resolveChartPage,
 } from './pedigree-svg.js';
-import { exportChartToPdf, exportSvgToPng, photoToSafeDataUrl } from './chart-export.js';
+import { CHART_PHOTO_BUDGET_BYTES, exportChartToPdf, exportSvgToPng, photoToSafeDataUrl } from './chart-export.js';
 import { chartFonts } from './chart-fonts.js';
 import { PersonPhotoContext } from './PersonPhotoContext.jsx';
 import { getBundlePhotoPersonIds, getPersonPhotos } from './photo-storage.js';
@@ -70,11 +70,14 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
     const remembered = photoContext?.remembered;
     const transient = photoContext?.photos;
     const loadPhotos = async () => {
-      const next = {};
+      const next = Object.create(null);
+      const converted = new WeakMap();
+      let remaining = CHART_PHOTO_BUDGET_BYTES;
       try {
         const storedIds = remembered && bundleId ? await getBundlePhotoPersonIds(bundleId) : new Set();
         for (const id of model.people.keys()) {
           if (!active) return;
+          if (!remaining) break;
           let candidate = null;
           if (transient && Object.hasOwn(transient, id)) {
             const entry = transient[id];
@@ -85,8 +88,20 @@ export default function PedigreeDialog({ Dialog, data, person, parentFamily, onC
             candidate = stored[0] || null;
           }
           if (candidate) {
-            const dataUrl = await photoToSafeDataUrl(candidate, 192);
-            if (dataUrl && active) next[id] = dataUrl;
+            // Transient GEDCOM references can share the same File instance.
+            // Cache failures too, so an unreadable shared file is decoded once.
+            const blob = candidate instanceof Blob;
+            let dataUrl = blob ? converted.get(candidate) : undefined;
+            if (dataUrl === undefined) {
+              dataUrl = await photoToSafeDataUrl(candidate, 192);
+              if (dataUrl.length > remaining) dataUrl = '';
+              if (blob) converted.set(candidate, dataUrl);
+            }
+            if (!active) return;
+            if (dataUrl && dataUrl.length <= remaining) {
+              next[id] = dataUrl;
+              remaining -= dataUrl.length;
+            }
           }
         }
       } catch {

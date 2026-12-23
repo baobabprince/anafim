@@ -1193,6 +1193,24 @@ test('profile photos render at a larger, clearly readable avatar size', () => {
   assert.ok(new Resvg(svg).render().width > 0);
 });
 
+test('chart photo budget counts each embedded occurrence of a shared thumbnail', () => {
+  const people = Array.from({ length: 31 }, (_, i) => {
+    const id = i + 1;
+    return `0 @I${id}@ INDI\n1 NAME Person ${id}${id <= 15 ? `\n1 FAMC @F${id}@` : ''}${id > 1 ? `\n1 FAMS @F${Math.floor(id / 2)}@` : ''}`;
+  });
+  const families = Array.from({ length: 15 }, (_, i) => {
+    const id = i + 1;
+    return `0 @F${id}@ FAM\n1 HUSB @I${2 * id}@\n1 WIFE @I${2 * id + 1}@\n1 CHIL @I${id}@`;
+  });
+  const data = parseGedcom(wrap([...people, ...families].join('\n')));
+  const thumbnail = 'data:image/png;base64,' + 'A'.repeat(240 * 1024);
+  const photos = Object.fromEntries(data.order.map(id => [id, thumbnail]));
+  const svg = createPedigreeSvg(data, '@I1@', { ...opts, generations: 5, showPhotos: true, photos });
+
+  assert.equal((svg.match(/<g class="person"/g) || []).length, 31);
+  assert.equal((svg.match(/<image href="/g) || []).length, Math.floor(4 * 1024 * 1024 / thumbnail.length));
+});
+
 test('page orientation resolution, poster tiling, and connectedLineage work accurately', () => {
   const data = parseGedcom(DEMO_TEXT);
   // Build a 5-generation binary ancestor tree: 16 top leaves makes horizontal mode taller than wide.

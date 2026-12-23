@@ -1,6 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildChartPdf } from '../src/chart-export.js';
+import { buildChartPdf, photoToSafeDataUrl } from '../src/chart-export.js';
+
+test('chart photos require a successful bounded thumbnail', async t => {
+  const thumbnail = 'data:image/jpeg;base64,AA==';
+  const photo = new Blob(['fixture'], { type: 'image/png' });
+  let decode = false;
+  let encoded = thumbnail;
+  t.mock.method(URL, 'revokeObjectURL');
+  t.after(() => {
+    delete globalThis.Image;
+    delete globalThis.document;
+  });
+  globalThis.Image = class {
+    naturalWidth = 800;
+    naturalHeight = 600;
+    set src(url) {
+      assert.match(url, /^blob:/);
+      if (decode) this.onload();
+      else this.onerror();
+    }
+  };
+  const canvas = {
+    getContext: () => ({ drawImage() {} }),
+    toDataURL: () => encoded,
+  };
+  globalThis.document = { createElement: () => canvas };
+
+  assert.equal(await photoToSafeDataUrl(photo, 192), '');
+  decode = true;
+  assert.equal(await photoToSafeDataUrl(photo, 192), thumbnail);
+  assert.equal(canvas.width, 192);
+  assert.equal(canvas.height, 192);
+  encoded = 'data:image/jpeg;base64,' + 'A'.repeat(256 * 1024);
+  assert.equal(await photoToSafeDataUrl(photo, 192), '');
+  assert.equal(await photoToSafeDataUrl(encoded), '');
+  encoded = 'data:,';
+  assert.equal(await photoToSafeDataUrl(photo, 192), '');
+  assert.equal(URL.revokeObjectURL.mock.callCount(), 4);
+});
 
 const fakeJpeg = (width, height) => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, width & 0xff, 0x00, height & 0xff, 0xff, 0xd9]);
 

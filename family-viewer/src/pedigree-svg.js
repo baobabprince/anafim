@@ -1,4 +1,5 @@
 import dagre from '@dagrejs/dagre';
+import { CHART_PHOTO_BUDGET_BYTES, isChartPhotoDataUrl } from './chart-export.js';
 import { getRelations, getYear } from './gedcom.js';
 import { layoutDescendantTree } from './pedigree-tree-layout.js';
 import { layoutAncestorTree } from './pedigree-ancestor-layout.js';
@@ -9,7 +10,6 @@ const clean = value => [...String(value ?? '')].map(char => {
   return (n >= 0x20 && n <= 0xd7ff) || (n >= 0xe000 && n <= 0xfffd) || (n >= 0x10000 && n <= 0x10ffff) ? char : ' ';
 }).join('');
 const direction = value => /[\u0590-\u08ff]/.test(String(value).match(/[A-Za-z\u0590-\u08ff]/)?.[0] || '') ? 'rtl' : 'ltr';
-const validPhoto = value => typeof value === 'string' && /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(value);
 
 export const CHART_PAPERS = Object.freeze({
   A4: Object.freeze({ width: 297, height: 210 }),
@@ -592,7 +592,18 @@ export function createPedigreeSvg(
   const avatarR = avatarSize / 2;
   const avatarEdgeGap = 6;
   const avatarTextGap = 4;
-  const hasAvatar = id => Boolean(showPhotos && validPhoto(photos?.[id]));
+  const avatars = new Map();
+  if (showPhotos) {
+    let remaining = CHART_PHOTO_BUDGET_BYTES;
+    for (const id of model.people.keys()) {
+      if (!remaining) break;
+      const photo = photos?.[id];
+      if (isChartPhotoDataUrl(photo) && photo.length <= remaining) {
+        avatars.set(id, photo);
+        remaining -= photo.length;
+      }
+    }
+  }
 
   const contentFor = (person, width, minHeight, avatar = false) => {
     const textWidth = avatar ? width - avatarSize - 2 * avatarEdgeGap - 2 * avatarTextGap : width - 16;
@@ -614,7 +625,7 @@ export function createPedigreeSvg(
 
   const normalContent = new Map(), spouseContent = new Map(), compactContent = new Map();
   for (const [id, person] of model.people) {
-    const avatar = hasAvatar(id);
+    const avatar = avatars.has(id);
     normalContent.set(id, contentFor(person, boxWidth, boxHeight, avatar));
     spouseContent.set(id, contentFor(person, spouseWidth, spouseHeight, avatar));
     compactContent.set(id, contentFor(person, compactWidth, compactHeight, false));
@@ -826,7 +837,7 @@ export function createPedigreeSvg(
     const sexLabel = sexStyle === 'M' ? pick('זכר', 'male') : sexStyle === 'F' ? pick('נקבה', 'female') : pick('אחר או לא צוין', 'other or not recorded');
     const radius = sexStyle === 'M' ? 2 : sexStyle === 'F' ? 15 : 6;
     const bh = content.height;
-    const avatar = !compact && hasAvatar(id);
+    const avatar = !compact && avatars.get(id);
     const textX = avatar ? (en ? x + avatarR + avatarTextGap : x - avatarR - avatarTextGap) : x;
     const total = content.lines.reduce((sum, line) => sum + line.height, 0);
     let baseline = y - total / 2;
@@ -839,7 +850,7 @@ export function createPedigreeSvg(
       const clipId = `avatar-clip-${clipIndex++}`;
       const avatarX = en ? x - bw / 2 + avatarR + avatarEdgeGap : x + bw / 2 - avatarR - avatarEdgeGap;
       avatarClips.push(`<clipPath id="${clipId}"><circle cx="${avatarX.toFixed(1)}" cy="${y.toFixed(1)}" r="${avatarR}"/></clipPath>`);
-      avatarMarkup = `<image href="${photos[id]}" x="${(avatarX - avatarR).toFixed(1)}" y="${(y - avatarR).toFixed(1)}" width="${avatarSize}" height="${avatarSize}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clipId})"/><circle class="avatar-ring" cx="${avatarX.toFixed(1)}" cy="${y.toFixed(1)}" r="${avatarR}"/>`;
+      avatarMarkup = `<image href="${avatar}" x="${(avatarX - avatarR).toFixed(1)}" y="${(y - avatarR).toFixed(1)}" width="${avatarSize}" height="${avatarSize}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clipId})"/><circle class="avatar-ring" cx="${avatarX.toFixed(1)}" cy="${y.toFixed(1)}" r="${avatarR}"/>`;
     }
     const dist = isRadius ? (model.distances?.get(id) ?? 0) : null;
     const distTitle = isRadius ? ` — ${pick('קרבה', 'distance')} ${dist}` : '';
