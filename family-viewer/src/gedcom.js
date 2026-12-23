@@ -7,6 +7,12 @@ const value = (n, tag) => child(n, tag)?.value || '';
 const unique = xs => [...new Set(xs.filter(Boolean))];
 const ref = s => /^@[^@]+@$/.test((s || '').trim()) ? s.trim() : null;
 
+export const GEDCOM_EXPANSION_LIMIT = 'GEDCOM_EXPANSION_LIMIT';
+// Bound shared reference expansion separately from raw input size. Count
+// UTF-16 text and a fixed allowance for each entry, even for short paths.
+const MAX_SHARED_EXPANSION_COST = 32 * 1024 * 1024;
+const sharedEntryCost = value => value.length * 2 + 32;
+
 const INDI_EVENT_TAG_SET = new Set([...Object.keys(INDI_EVENT_TAGS), 'RESI', 'OCCU', 'EDUC', 'PROP', 'FACT']);
 const INDI_ATTR_TAG_SET = new Set([
   'NATI', 'RELI', 'TITL', 'DSCR', 'IDNO', 'SSN', 'CAST', 'PROP', 'EDUC', 'FACT',
@@ -87,6 +93,15 @@ function* parseGedcomSteps(raw) {
   const people = {}, families = {}, notes = {}, sources = {}, mediaObjects = {}, warnings = [], order = [];
   let metadata = { version: '', source: '', charset: '', file: '', date: '' };
   let root = null, stack = [], malformed = 0;
+  let remainingExpansionCost = MAX_SHARED_EXPANSION_COST;
+  const chargeExpansion = cost => {
+    remainingExpansionCost -= cost;
+    if (remainingExpansionCost < 0) {
+      const error = new Error('הקובץ מכיל יותר מדי הפניות להערות או למדיה משותפות. נסו לייצא אילן מצומצם יותר.');
+      error.code = GEDCOM_EXPANSION_LIMIT;
+      throw error;
+    }
+  };
   const warn = message => { if (warnings.length < 100 && !warnings.includes(message)) warnings.push(message); };
   const addRecord = n => {
     if (!n) return;
@@ -198,8 +213,10 @@ function* parseGedcomSteps(raw) {
         sources: citationsFromNode(n),
         notes: [...children(n, 'NOTE'), ...children(n, 'SNOTE')].map(text),
       };
-    } else if (n.tag === 'OBJE' && n.xref) mediaObjects[n.xref] = children(n, 'FILE').map(text);
-    else if (['NOTE','SNOTE'].includes(n.tag) && n.xref) notes[n.xref] = text(n);
+    } else if (n.tag === 'OBJE' && n.xref) {
+      const paths = children(n, 'FILE').map(text);
+      mediaObjects[n.xref] = { paths, cost: paths.reduce((total, path) => total + sharedEntryCost(path), 0) };
+    } else if (['NOTE','SNOTE'].includes(n.tag) && n.xref) notes[n.xref] = text(n);
     else if (n.tag === 'SOUR' && n.xref) sources[n.xref] = { id: n.xref, title: text(child(n, 'TITL')) || n.value, author: text(child(n, 'AUTH')), publication: text(child(n, 'PUBL')) };
   };
   const lines = raw.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/);
@@ -219,7 +236,15 @@ function* parseGedcomSteps(raw) {
   addRecord(root);
   if (!order.length) throw new Error('לא נמצאו אנשים בקובץ. ודאו שזהו קובץ GEDCOM תקין, ולא PDF או קובץ ששמו שונה ל־‎.ged.');
   for (const p of Object.values(people)) {
-    p.images = unique(p.images.flatMap(image => ref(image) ? mediaObjects[ref(image)] || [] : [image]));
+    p.images = unique(p.images.flatMap(image => {
+      const id = ref(image);
+      if (!id) return [image];
+      const media = mediaObjects[id];
+      if (!media) return [];
+      // Check before flatMap copies the paths, including duplicates.
+      chargeExpansion(media.cost);
+      return media.paths;
+    }));
   }
   if (malformed) warn(`${malformed.toLocaleString('he-IL')} שורות שלא זוהו דולגו. יתר המידע נטען.`);
   if (!metadata.version) warn('גרסת GEDCOM לא צוינה בכותרת הקובץ. המידע הזמין הוצג בכל זאת.');
@@ -248,7 +273,16 @@ function* parseGedcomSteps(raw) {
     for (const id of f.children) if (!people[id].parentFamilies.some(pf => pf.id === f.id)) people[id].parentFamilies.push({ id: f.id, type: 'birth' });
   }
   yield 93;
-  const resolveNotes = list => list.map(n => ref(n) ? (notes[n] || 'הפניה להערה שאינה כלולה בקובץ') : n).filter(Boolean);
+  const resolveNotes = list => {
+    const resolved = [];
+    for (const n of list) {
+      const id = ref(n);
+      const note = id ? (notes[n] || 'הפניה להערה שאינה כלולה בקובץ') : n;
+      if (id) chargeExpansion(sharedEntryCost(note));
+      if (note) resolved.push(note);
+    }
+    return resolved;
+  };
   reconciled = 0;
   for (const p of Object.values(people)) {
     if (++reconciled % 1000 === 0) yield 95;

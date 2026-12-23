@@ -54,6 +54,24 @@ test('postMessage failure is an environment error, not a bad GEDCOM file', async
   assert.equal(result.data.people['@C@'].name, 'יעל בדיקה');
 });
 
+test('a worker expansion rejection is reported without retrying on the main thread', async () => {
+  const phases = [];
+  let terminated = false;
+  await assert.rejects(importGedcomFile(file(), {
+    onPhase: phase => phases.push(phase),
+    workerFactory: () => ({
+      postMessage() {
+        queueMicrotask(() => this.onmessage?.({ data: {
+          type: 'error', code: 'GEDCOM_EXPANSION_LIMIT', error: 'Shared reference limit exceeded',
+        } }));
+      },
+      terminate() { terminated = true; },
+    }),
+  }), { name: 'GedcomImportError', code: 'GEDCOM_EXPANSION_LIMIT' });
+  assert.ok(terminated);
+  assert.deepEqual(phases, ['reading', 'background']);
+});
+
 test('a worker that never starts times out and loads the same file directly', async () => {
   let terminated = false;
   const result = await importGedcomFile(file(), {
