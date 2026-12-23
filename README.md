@@ -4,6 +4,8 @@
 
 **גרסה 2.0 · עברית ↔ English**
 
+![ענפים — הסיפור המשפחתי שלכם](family-viewer/public/og.png)
+
 ## התחלה מהירה
 
 1. פתחו את האתר (או `anafim.html` / build מקומי).
