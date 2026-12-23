@@ -1785,12 +1785,12 @@ function insertRecordsBeforeTrailer(rawGedcom, blocks) {
 
 function listAllFamilyRecordsFromRaw(rawGedcom) {
   const fams = [];
-  for (const m of rawGedcom.matchAll(/(?:^|\r?\n)0\s+(@[^@]+@)\s+FAM(?:\s+[^\r\n]*)?(?:\r?\n|$)/gi)) {
-    const id = m[1];
-    const range = findFamilyRecordRange(rawGedcom, id);
-    if (!range) continue;
-    const lines = range.rawBlock.split(/\r?\n/).filter(Boolean);
-    const subNodes = parseTopNodes(lines);
+  let pendingFamily = null;
+  const addFamily = (endIndex) => {
+    if (!pendingFamily) return;
+    const { id, startIndex } = pendingFamily;
+    const rawBlock = rawGedcom.slice(startIndex, endIndex);
+    const subNodes = parseTopNodes(rawBlock.split(/\r?\n/).filter(Boolean));
     const partners = [];
     const children = [];
     let isDivorced = false;
@@ -1799,8 +1799,19 @@ function listAllFamilyRecordsFromRaw(rawGedcom) {
       else if (node.tag === 'CHIL' && node.val) children.push(node.val.trim());
       else if (node.tag === 'DIV') isDivorced = true;
     }
-    fams.push({ id, range, subNodes, partners, children, isDivorced });
+    fams.push({ id, range: { startIndex, endIndex, rawBlock }, partners, children, isDivorced });
+  };
+
+  // Each level-zero header closes the previous record, including non-family records.
+  // Leave the line ending unconsumed so consecutive headers are both found.
+  for (const header of rawGedcom.matchAll(/(?:^|\r?\n)(0[^\S\r\n]+[A-Za-z0-9_@][^\r\n]*)/g)) {
+    const line = header[1];
+    const startIndex = header.index + header[0].length - line.length;
+    addFamily(startIndex);
+    const id = line.match(/^0\s+(@[^@]+@)\s+FAM(?:\s|$)/i)?.[1];
+    pendingFamily = id ? { id, startIndex } : null;
   }
+  addFamily(rawGedcom.length);
   return fams;
 }
 
@@ -1818,30 +1829,39 @@ function getPersonNameFromRaw(rawGedcom, personId) {
   return match ? match[1].replace(/\//g, '').replace(/\s+/g, ' ').trim() : '';
 }
 
-function getPersonLinksFromRaw(rawGedcom, personId) {
+function getPersonLinksFromRaw(rawGedcom, personId, allFamilies) {
   const range = findPersonRecordRange(rawGedcom, personId);
   const parentFamilies = [];
   const spouseFamilies = [];
+  const seenParents = new Set();
+  const seenSpouses = new Set();
   if (range) {
     const subNodes = parseTopNodes(range.rawBlock.split(/\r?\n/).filter(Boolean));
     for (const node of subNodes) {
       if (node.tag === 'FAMC' && node.val) {
         const pedi = (node.children.find(c => c.level === 2 && c.tag === 'PEDI')?.val || 'birth').toLowerCase();
-        if (!parentFamilies.some(pf => pf.id === node.val.trim())) {
-          parentFamilies.push({ id: node.val.trim(), type: pedi });
+        const fid = node.val.trim();
+        if (!seenParents.has(fid)) {
+          seenParents.add(fid);
+          parentFamilies.push({ id: fid, type: pedi });
         }
       } else if (node.tag === 'FAMS' && node.val) {
         const fid = node.val.trim();
-        if (!spouseFamilies.includes(fid)) spouseFamilies.push(fid);
+        if (!seenSpouses.has(fid)) {
+          seenSpouses.add(fid);
+          spouseFamilies.push(fid);
+        }
       }
     }
   }
   // Also reconcile family-only links (HUSB/WIFE/_PART/CHIL inside FAM records)
-  for (const fam of listAllFamilyRecordsFromRaw(rawGedcom)) {
-    if (fam.partners.includes(personId) && !spouseFamilies.includes(fam.id)) {
+  for (const fam of allFamilies) {
+    if (fam.partners.includes(personId) && !seenSpouses.has(fam.id)) {
+      seenSpouses.add(fam.id);
       spouseFamilies.push(fam.id);
     }
-    if (fam.children.includes(personId) && !parentFamilies.some(pf => pf.id === fam.id)) {
+    if (fam.children.includes(personId) && !seenParents.has(fam.id)) {
+      seenParents.add(fam.id);
       parentFamilies.push({ id: fam.id, type: 'birth' });
     }
   }
@@ -2059,12 +2079,12 @@ function applyRelativeAddition(rawGedcom, focalPersonId, rel, report) {
 
   const memberSex = getPersonSexFromRaw(nextRaw, memberId);
   const focalSex = getPersonSexFromRaw(nextRaw, focalPersonId);
-  const focalLinks = getPersonLinksFromRaw(nextRaw, focalPersonId);
   const allFamilies = listAllFamilyRecordsFromRaw(nextRaw);
+  const focalLinks = getPersonLinksFromRaw(nextRaw, focalPersonId, allFamilies);
   const famById = new Map(allFamilies.map(f => [f.id, f]));
 
   const ensureFamilyExistsAndUpdate = (famId, mutation) => {
-    const range = findFamilyRecordRange(nextRaw, famId);
+    const range = famById.get(famId)?.range ?? findFamilyRecordRange(nextRaw, famId);
     if (!range) throw new Error(`משפחה ${famId} אינה קיימת בקובץ.`);
     const updatedFam = updateFamilyRecord(range.rawBlock, mutation);
     nextRaw = replaceRecordRange(nextRaw, range, updatedFam);
@@ -2230,7 +2250,7 @@ function applyRelativeAddition(rawGedcom, focalPersonId, rel, report) {
       }
       const primaryPf = focalLinks.parentFamilies.find(pf => pf.type === 'birth') || focalLinks.parentFamilies[0];
       const focalBirthPartners = primaryPf ? (famById.get(primaryPf.id)?.partners || []) : [];
-      const halfParentLinks = getPersonLinksFromRaw(nextRaw, rel.halfParentId);
+      const halfParentLinks = getPersonLinksFromRaw(nextRaw, rel.halfParentId, allFamilies);
       const otherSpouseFamId = halfParentLinks.spouseFamilies.find(fid => {
         const fam = famById.get(fid);
         if (!fam) return false;
@@ -2280,8 +2300,8 @@ function applyRelativeAddition(rawGedcom, focalPersonId, rel, report) {
 
 function applyFamilyEventToGedcom(rawGedcom, focalPersonId, famEvent, report) {
   let nextRaw = rawGedcom;
-  const focalLinks = getPersonLinksFromRaw(nextRaw, focalPersonId);
   const allFamilies = listAllFamilyRecordsFromRaw(nextRaw);
+  const focalLinks = getPersonLinksFromRaw(nextRaw, focalPersonId, allFamilies);
   const famById = new Map(allFamilies.map(f => [f.id, f]));
 
   let targetFamId = '';
@@ -2324,7 +2344,7 @@ function applyFamilyEventToGedcom(rawGedcom, focalPersonId, famEvent, report) {
   }
 
   if (targetFamId) {
-    const range = findFamilyRecordRange(nextRaw, targetFamId);
+    const range = famById.get(targetFamId)?.range ?? findFamilyRecordRange(nextRaw, targetFamId);
     const updatedFam = updateFamilyRecord(range.rawBlock, { events: [famEvent] });
     nextRaw = replaceRecordRange(nextRaw, range, updatedFam);
     if (!report.createdFamilies.includes(targetFamId) && !report.updatedFamilies.includes(targetFamId)) {
