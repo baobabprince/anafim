@@ -124,6 +124,7 @@ export const FORBIDDEN_GENERIC_TAGS = new Set([
   'FAMS',
   'HUSB',
   'WIFE',
+  '_PART',
   'CHIL',
   'SUBM',
   'SUBN',

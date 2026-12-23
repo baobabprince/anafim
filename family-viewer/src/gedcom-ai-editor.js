@@ -781,9 +781,8 @@ function validateStructuredEvents(rawEvents, errors, { familyMode = false, resol
       continue;
     }
     const rawTag = sanitizeGedcomInline(ev.tag || '').toUpperCase();
-    const validTag = familyMode
-      ? Boolean(FAM_EVENT_TAGS[rawTag]) || (rawTag.startsWith('_') && isValidGedcomTagName(rawTag))
-      : isValidGedcomTagName(rawTag);
+    const validTag = isValidGedcomTagName(rawTag)
+      && (!familyMode || Object.hasOwn(FAM_EVENT_TAGS, rawTag) || rawTag.startsWith('_'));
     if (!validTag) {
       errors.push(`תגית GEDCOM לא תקינה ב-${label}: "${ev.tag || ''}"`);
       continue;
